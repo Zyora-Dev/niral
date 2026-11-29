@@ -1,11 +1,11 @@
 {
   "name": "niral",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Niral (நிரல்) — the zero-dependency full-stack web framework by ZyoraLabs.",
   "type": "module",
   "main": "./src/index.js",
   "bin": {
-    "niral": "./bin/niral.js"
+    "niral": "bin/niral.js"
   },
   "files": [
     "bin",
