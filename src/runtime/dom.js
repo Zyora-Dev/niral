@@ -131,9 +131,18 @@ function claimRegionEnd(frame) {
 
 /* ── creation ── */
 
+export const SVG_NS = "http://www.w3.org/2000/svg";
+export const MATHML_NS = "http://www.w3.org/1998/Math/MathML";
+
 export function el(tag) {
   if (hActive()) return claimEl(tag);
   return document.createElement(tag);
+}
+
+/** <svg>/<math> subtrees: namespaced creation, or hydration claim of SSR markup. */
+export function elNS(ns, tag) {
+  if (hActive()) return claimEl(tag);
+  return document.createElementNS(ns, tag);
 }
 
 export function text(data) {

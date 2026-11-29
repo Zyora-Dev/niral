@@ -286,6 +286,26 @@ function genNode(node, ctx) {
   }
 }
 
+const SVG_NS = "http://www.w3.org/2000/svg";
+const MATHML_NS = "http://www.w3.org/1998/Math/MathML";
+// <foreignObject> and the MathML annotation wrappers are themselves foreign
+// elements, but their CONTENT is HTML again. The element keeps its parent's
+// namespace; only the namespace handed to its children drops back to null.
+const HTML_ISLANDS = new Set(["foreignobject", "annotation-xml", "desc", "title"]);
+
+/** The namespace an element is created in, given its parent's namespace. */
+function elementNamespace(tag, parentNS) {
+  const lower = tag.toLowerCase();
+  if (lower === "svg") return SVG_NS;
+  if (lower === "math") return MATHML_NS;
+  return parentNS ?? null;
+}
+
+/** The namespace an element's children are created in. */
+function childNamespace(tag, ownNS) {
+  return ownNS && HTML_ISLANDS.has(tag.toLowerCase()) ? null : ownNS;
+}
+
 function genElement(node, ctx) {
   // <Card .../> — capitalized tags are component instances
   if (/^[A-Z]/.test(node.tag)) return genComponent(node, ctx);
@@ -301,7 +321,10 @@ function genElement(node, ctx) {
   }
 
   const v = fresh(ctx, "e");
-  ctx.lines.push(`const ${v} = __n.el(${JSON.stringify(node.tag)});`);
+  const ns = elementNamespace(node.tag, ctx.namespace ?? null);
+  ctx.lines.push(ns
+    ? `const ${v} = __n.elNS(${JSON.stringify(ns)}, ${JSON.stringify(node.tag)});`
+    : `const ${v} = __n.el(${JSON.stringify(node.tag)});`);
 
   let hasClass = false;
   for (const attr of node.attrs) {
@@ -392,8 +415,12 @@ function genElement(node, ctx) {
   }
 
   if (node.children.length > 0) {
-    const children = genNodes(node.children, ctx);
-    if (children.length > 0) ctx.lines.push(`__n.append(${v}, ${children.join(", ")});`);
+    const outer = ctx.namespace ?? null;
+    ctx.namespace = childNamespace(node.tag, ns);
+    try {
+      const children = genNodes(node.children, ctx);
+      if (children.length > 0) ctx.lines.push(`__n.append(${v}, ${children.join(", ")});`);
+    } finally { ctx.namespace = outer; }
   }
   return v;
 }
@@ -531,6 +558,9 @@ function childBuilder(children, ctx, extraLocals, params = "", extraSignals = []
     counter: ctx.counter,
     lines: [],
     scope: ctx.scope,
+    // Blocks nested in <svg>/<math> keep creating namespaced elements.
+    namespace: ctx.namespace ?? null,
+    readonlyInputs: ctx.readonlyInputs,
   };
   const vars = genNodes(children, child);
   ctx.counter = child.counter;

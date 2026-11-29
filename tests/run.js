@@ -841,6 +841,46 @@ test("codegen: component tags compile to __n.child with props + slot", () => {
   ok(code.includes("Component.__build = __build;"), "build fn exposed for composition");
 });
 
+test("codegen: SVG and MathML subtrees are created with createElementNS", () => {
+  const { code } = compileClient(
+    `<div class="wrap">
+      <svg viewBox="0 0 40 40"><circle cx="20" r="15" /><foreignObject><p>html</p></foreignObject></svg>
+      <math><mi>x</mi></math>
+      <span>after</span>
+    </div>`,
+    { runtime: "x" }
+  );
+  const SVG = "http://www.w3.org/2000/svg";
+  const MATHML = "http://www.w3.org/1998/Math/MathML";
+  // The foreign roots and their descendants are namespaced...
+  ok(code.includes(`__n.elNS("${SVG}", "svg")`), "<svg> uses the SVG namespace");
+  ok(code.includes(`__n.elNS("${SVG}", "circle")`), "SVG children inherit the namespace");
+  ok(code.includes(`__n.elNS("${MATHML}", "math")`), "<math> uses the MathML namespace");
+  ok(code.includes(`__n.elNS("${MATHML}", "mi")`), "MathML children inherit the namespace");
+  // ...including <foreignObject> itself, whose CONTENT returns to HTML.
+  ok(code.includes(`__n.elNS("${SVG}", "foreignObject")`), "<foreignObject> is an SVG element");
+  ok(code.includes(`__n.el("p")`), "foreignObject content is HTML again");
+  // Plain HTML, before and after the foreign subtree, stays on createElement.
+  ok(code.includes(`__n.el("div")`), "HTML ancestors are unaffected");
+  ok(code.includes(`__n.el("span")`), "siblings after </svg> return to HTML");
+  ok(!/__n\.el\("(svg|circle|math|mi)"\)/.test(code), "no foreign element falls back to createElement");
+
+  // {#for}/{#if} compile children through a separate builder, which must also
+  // stay inside the namespace.
+  const blocks = compileClient(
+    `<script>let pts = $state([1, 2])</script>
+    <svg viewBox="0 0 10 10">
+      {#for p of pts}<circle cx={p} r="1" />{/for}
+      {#if pts.length}<rect width="2" />{/if}
+    </svg>
+    <p>after</p>`,
+    { runtime: "x" }
+  ).code;
+  ok(blocks.includes(`__n.elNS("${SVG}", "circle")`), "{#for} children stay in the SVG namespace");
+  ok(blocks.includes(`__n.elNS("${SVG}", "rect")`), "{#if} children stay in the SVG namespace");
+  ok(blocks.includes(`__n.el("p")`), "elements after the subtree are HTML again");
+});
+
 test("codegen: <slot/> renders parent-provided children", () => {
   const { code } = compileClient(`<div class="card"><slot /></div>`, { runtime: "x" });
   ok(code.includes("__props.children ? __props.children() : []"), "slot compiled");
