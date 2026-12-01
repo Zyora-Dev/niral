@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
 import { createProvider } from "../src/di/provider.js";
 import { runAgent } from "../src/di/agent.js";
+import { createWorkspaceTools } from "../src/di/workspace.js";
+import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const tool = {
   name: "inspect_route", description: "Inspect a named route without changing it.",
@@ -38,6 +42,259 @@ function mockProvider(protocol, replies = fixtures[protocol], config = {}) {
 }
 
 export function registerDiTests(test) {
+
+  test("DI retries transient provider failures without replaying partial output", async () => {
+    const reply = { role: "assistant", content: "done", toolCalls: [], usage: {} };
+    const run = async ({ failures, error, retries = 2, emitText = false }) => {
+      let calls = 0;
+      const retried = [];
+      const provider = {
+        complete: async ({ onText }) => {
+          calls++;
+          if (calls <= failures) { if (emitText) onText?.("partial"); throw error; }
+          return reply;
+        },
+      };
+      const result = await runAgent({
+        provider, prompt: "go", tools: [], authorize: () => true,
+        maxProviderRetries: retries, onEvent: event => { if (event.type === "retry") retried.push(event.attempt); },
+      }).then(() => null, failure => failure);
+      return { calls, retried, error: result };
+    };
+
+    // A rate limit or dropped socket is retried with the same request.
+    const limited = await run({ failures: 1, error: new Error("DI: provider HTTP 429; check endpoint, model, authentication and quota") });
+    assert.equal(limited.calls, 2);
+    assert.deepEqual(limited.retried, [1]);
+    assert.equal(limited.error, null);
+
+    const reset = await run({ failures: 2, error: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }) });
+    assert.equal(reset.calls, 3);
+    assert.deepEqual(reset.retried, [1, 2]);
+
+    // Authentication and other real failures surface immediately.
+    const rejected = await run({ failures: 1, error: new Error("DI: provider HTTP 401; check endpoint, model, authentication and quota") });
+    assert.equal(rejected.calls, 1);
+    assert.match(rejected.error.message, /401/);
+
+    // Retries are bounded rather than looping.
+    const exhausted = await run({ failures: 9, error: Object.assign(new Error("boom"), { code: "ETIMEDOUT" }) });
+    assert.equal(exhausted.calls, 3);
+    assert.match(exhausted.error.message, /boom/);
+
+    // Text already streamed to the user is never produced twice.
+    const streamed = await run({ failures: 1, error: Object.assign(new Error("late"), { code: "ECONNRESET" }), emitText: true });
+    assert.equal(streamed.calls, 1, "a partially streamed turn is not retried");
+    assert.deepEqual(streamed.retried, []);
+  });
+
+  test("DI bounded correction preserves native tool history and requires fresh approval across protocols", async () => {
+    for (const protocol of Object.keys(fixtures)) {
+      const invalid = structuredClone(fixtures[protocol][0]);
+      const corrected = structuredClone(fixtures[protocol][0]);
+      if (protocol === "chat-completions") {
+        invalid.choices[0].message.tool_calls[0].function.arguments = JSON.stringify({ route: "private-argument" });
+        corrected.choices[0].message.tool_calls[0].id = "corrected";
+      } else if (protocol === "responses") {
+        invalid.output[1].arguments = JSON.stringify({ route: "private-argument" });
+        corrected.output[1].call_id = "corrected";
+        corrected.output[1].id = "fc_corrected";
+      } else {
+        invalid.content[1].input = { route: "private-argument" };
+        corrected.content[1].id = "corrected";
+      }
+      for (const approved of [true, false]) {
+        const { provider, requests } = mockProvider(protocol, [invalid, corrected, fixtures[protocol][1]]);
+        const approvals = [];
+        const events = [];
+        let executed = 0;
+        const result = await runAgent({ provider, prompt: "inspect", maxValidationRetries: 1,
+          tools: [{ ...tool, validate: args => args.route === "/", validationIssue: () => "private-diagnostic", execute: () => { executed++; return "ok"; } }],
+          authorize: requested => { approvals.push(requested.id); return approved; }, onEvent: event => events.push(event),
+        });
+        assert.equal(requests.length, 3);
+        assert.equal(result.toolCalls, 2);
+        assert.deepEqual(approvals, ["corrected"]);
+        assert.equal(executed, approved ? 1 : 0);
+        const feedback = result.messages.find(message => message.role === "tool");
+        assert.equal(feedback.isError, true);
+        assert.match(feedback.content, /No tools in this batch executed/);
+        assert.doesNotMatch(feedback.content, /private-/);
+        assert.doesNotMatch(JSON.stringify(events), /private-/);
+        assert.ok(events.some(event => event.type === "tool-validation" && event.issue === "schema"));
+      }
+    }
+  });
+
+  test("DI correction rejects entire batches and remains bounded by retries, call IDs, budgets and cancellation", async () => {
+    let executed = 0;
+    let authorized = 0;
+    const tools = [{ ...tool, validate: args => args.route === "/", validationIssue: () => "fields", execute: () => executed++ }];
+    const options = { prompt: "inspect", tools, maxValidationRetries: 1, authorize: () => { authorized++; return true; } };
+    let turns = 0;
+    const provider = { complete: async () => ({ role: "assistant", content: "", toolCalls: [
+      { ...call, id: `valid-${++turns}` }, { ...call, id: `invalid-${turns}`, arguments: {} },
+    ] }) };
+    await assert.rejects(runAgent({ ...options, provider }), { code: "DI_TOOL_ARGUMENTS_FIELDS", toolName: tool.name });
+    assert.equal(turns, 2);
+    assert.equal(executed, 0);
+    assert.equal(authorized, 0);
+    turns = 0;
+    await assert.rejects(runAgent({ ...options, provider, maxToolCalls: 2 }), /tool call limit/);
+    assert.equal(executed, 0);
+    const repeated = { complete: async () => ({ role: "assistant", content: "", toolCalls: [{ ...call, arguments: {} }] }) };
+    await assert.rejects(runAgent({ ...options, provider: repeated }), /repeated tool call ID/);
+    await assert.rejects(runAgent({ ...options, provider: repeated, maxToolResultBytes: 1 }), /tool result exceeded/);
+    const controller = new AbortController();
+    turns = 0;
+    await assert.rejects(runAgent({ ...options, provider, signal: controller.signal, onEvent: event => { if (event.type === "tool-validation") controller.abort(); } }), { name: "AbortError" });
+    assert.equal(turns, 1);
+    assert.equal(executed, 0);
+    assert.equal(authorized, 0);
+    for (const value of [-1, 1.5, "1", null]) await assert.rejects(runAgent({ ...options, provider, maxValidationRetries: value }), /maxValidationRetries/);
+  });
+
+  test("DI workspace validation reports fixed reasons and advertises write limits without exposing arguments", () => {
+    const root = mkdtempSync(join(tmpdir(), "niral-di-validation-"));
+    try {
+      mkdirSync(join(root, "app"));
+      const tools = createWorkspaceTools({ root: join(root, "app"), home: join(root, "home") });
+      const writer = tools.find(item => item.name === "write_file");
+      const valid = { path: "routes/index.niral", content: "<h1>Test</h1>", expectedHash: null };
+      const cases = [
+        [{}, "fields"],
+        [{ ...valid, unexpected: "secret" }, "fields"],
+        [{ ...valid, path: "/private/secret.niral" }, "path"],
+        [{ ...valid, path: "../secret.niral" }, "path"],
+        [{ ...valid, path: ".env" }, "path"],
+        [{ ...valid, path: "images/photo.jpg" }, "file_type"],
+        [{ ...valid, content: "secret\0" }, "content"],
+        [{ ...valid, content: "x".repeat(24577) }, "content_size"],
+        [{ ...valid, content: "\u00e9".repeat(12289) }, "content_size"],
+        [{ ...valid, expectedHash: "secret" }, "hash"],
+      ];
+      for (const [args, issue] of cases) {
+        assert.equal(writer.validate(args), false);
+        assert.equal(writer.validationIssue(args), issue);
+      }
+      assert.equal(writer.validate({ ...valid, content: "x".repeat(24576) }), true);
+      assert.equal(writer.validationIssue(valid), null);
+      assert.equal(writer.parameters.properties.content.maxLength, 24576);
+      assert.match(writer.parameters.properties.content.description, /24576 bytes/);
+      assert.equal(tools.find((tool) => tool.name === "list_files").validate({ path: "." }), true);
+      assert.equal(tools.find((tool) => tool.name === "read_file").validationIssue({ path: "." }), "file_type");
+    } finally { rmSync(root, { recursive: true, force: true }); }
+  });
+
+  test("DI streams public text across HTTP protocols and rejects truncated tool streams", async () => {
+    const text = "Hello \u00e9";
+    const streams = {
+      "chat-completions": [
+        { choices: [{ index: 0, delta: { role: "assistant", content: "Hello " } }] },
+        { choices: [{ index: 0, delta: { content: "\u00e9", reasoning_content: "private reasoning" }, finish_reason: "stop" }] },
+        "[DONE]",
+      ],
+      responses: [
+        { type: "response.output_text.delta", delta: "Hello " },
+        { type: "response.output_text.delta", delta: "\u00e9" },
+        { type: "response.completed", response: { status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text }] }] } },
+      ],
+      anthropic: [
+        { type: "message_start", message: { role: "assistant", content: [], stop_reason: null } },
+        { type: "content_block_start", index: 0, content_block: { type: "text", text: "" } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "Hello " } },
+        { type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "\u00e9" } },
+        { type: "message_delta", delta: { stop_reason: "end_turn" }, usage: { output_tokens: 2 } },
+        { type: "message_stop" },
+      ],
+    };
+    const streamResponse = events => {
+      const bytes = Buffer.from(events.map(event => `data: ${typeof event === "string" ? event : JSON.stringify(event)}\r\n\r\n`).join(""));
+      let offset = 0;
+      return new Response(new ReadableStream({ pull(controller) { if (offset === bytes.length) controller.close(); else controller.enqueue(bytes.subarray(offset, ++offset)); } }), { headers: { "content-type": "text/event-stream" } });
+    };
+    for (const [protocol, events] of Object.entries(streams)) {
+      const chunks = [];
+      const { provider, requests } = mockProvider(protocol, [streamResponse(events)]);
+      const result = await provider.complete({ messages: [], onText: chunk => chunks.push(chunk) });
+      assert.equal(requests[0].body.stream, true);
+      assert.deepEqual(chunks, ["Hello ", "\u00e9"]);
+      assert.equal(result.content, text);
+      await assert.rejects(mockProvider(protocol, [streamResponse(events.slice(0, -1))]).provider.complete({ messages: [], onText() {} }), { code: "DI_RESPONSE_INCOMPLETE" });
+      const fallback = await mockProvider(protocol, [fixtures[protocol][1]]).provider.complete({ messages: [], onText() {} });
+      assert.equal(fallback.content, "Route inspected.");
+    }
+    const toolStreams = {
+      "chat-completions": [
+        { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: call.id, type: "function", function: { name: call.name, arguments: '{"route":' } }] } }] },
+        { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: '"/"}' } }], reasoning_content: "opaque-state" }, finish_reason: "tool_calls" }] },
+        "[DONE]",
+      ],
+      responses: [
+        { type: "response.output_item.added", item: { type: "function_call", name: call.name } },
+        { type: "response.function_call_arguments.delta", delta: '{"route":' },
+        { type: "response.completed", response: fixtures.responses[0] },
+      ],
+      anthropic: [
+        { type: "message_start", message: { role: "assistant", content: [], stop_reason: null } },
+        { type: "content_block_start", index: 0, content_block: { type: "tool_use", id: call.id, name: call.name, input: {} } },
+        { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '{"route":' } },
+        { type: "content_block_delta", index: 0, delta: { type: "input_json_delta", partial_json: '"/"}' } },
+        { type: "content_block_stop", index: 0 },
+        { type: "message_delta", delta: { stop_reason: "tool_use" } },
+        { type: "message_stop" },
+      ],
+    };
+    for (const [protocol, events] of Object.entries(toolStreams)) {
+      const activity = [];
+      let executed = 0;
+      const { provider } = mockProvider(protocol, [streamResponse(events), streamResponse(streams[protocol])]);
+      const result = await runAgent({ provider, prompt: "inspect", onEvent: event => activity.push(event), authorize: () => true,
+        tools: [{ ...tool, validate: args => args.route === "/", execute: () => { executed++; return "Source read"; } }] });
+      assert.equal(executed, 1);
+      assert.equal(result.text, text);
+      assert.ok(activity.some(event => event.type === "tool-input" && event.name === call.name));
+      assert.equal(JSON.stringify(activity).includes("opaque-state"), false);
+      await assert.rejects(mockProvider(protocol, [streamResponse(events)], { maxResponseBytes: 32 }).provider.complete({ messages: [], onText() {} }), /byte limit/);
+    }
+    const partial = { choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: call.id, type: "function", function: { name: call.name, arguments: '{"route":' } }] } }] };
+    let executed = false;
+    await assert.rejects(runAgent({ provider: mockProvider("chat-completions", [streamResponse([partial])]).provider, prompt: "inspect", onEvent() {}, authorize: () => true, tools: [{ ...tool, validate: () => true, execute: () => { executed = true; } }] }), { code: "DI_RESPONSE_INCOMPLETE" });
+    assert.equal(executed, false);
+  });
+
+  test("DI emits live text and ordered tool progress without exposing tool results", async () => {
+    const events = [];
+    let turn = 0;
+    const provider = { complete: async ({ onText }) => {
+      turn++;
+      onText("Inspecting");
+      assert.equal(events.at(-1).type, "text-delta");
+      return { role: "assistant", content: "Inspecting", toolCalls: turn === 1 ? [call] : [] };
+    } };
+    await runAgent({ provider, prompt: "inspect", onEvent: event => events.push(event), authorize: () => true,
+      tools: [{ ...tool, validate: () => true, execute: () => { assert.equal(events.at(-1).type, "tool-start"); return "private tool output"; } }] });
+    assert.deepEqual(events.map(event => event.type), ["turn-start", "text-delta", "assistant", "tool-start", "tool-end", "turn-start", "text-delta", "assistant"]);
+    assert.equal(events[4].isError, false);
+    assert.equal(JSON.stringify(events).includes("private tool output"), false);
+  });
+
+  test("DI output budgets use provider defaults where supported and accept explicit overrides", async () => {
+    const fields = { "chat-completions": "max_completion_tokens", responses: "max_output_tokens", anthropic: "max_tokens" };
+    for (const [protocol, field] of Object.entries(fields)) {
+      const defaults = mockProvider(protocol);
+      await defaults.provider.complete({ messages: [] });
+      if (protocol === "anthropic") assert.equal(defaults.requests[0].body[field], 4096);
+      else assert.equal(Object.hasOwn(defaults.requests[0].body, field), false);
+      const custom = mockProvider(protocol, undefined, { maxOutputTokens: 32768 });
+      await custom.provider.complete({ messages: [] });
+      assert.equal(custom.requests[0].body[field], 32768);
+      for (const value of [null, 0, -1, 1.5, "8192", Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+        assert.throws(() => mockProvider(protocol, undefined, { maxOutputTokens: value }), /maxOutputTokens must be a positive integer/);
+      }
+    }
+  });
+
   test("DI adapters preserve multiple call IDs and group Claude tool results", async () => {
     for (const protocol of Object.keys(fixtures)) {
       const replies = structuredClone(fixtures[protocol]);
@@ -218,7 +475,6 @@ export function registerDiTests(test) {
       assert.throws(() => mockProvider("chat-completions", undefined, config), /DI:/);
     }
     const invalid = [
-      { choices: [{ finish_reason: "length", message: { role: "assistant", content: "partial", tool_calls: [chatCall] } }] },
       { choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{ ...chatCall, function: { name: call.name, arguments: "{" } }] } }] },
       { choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [chatCall, chatCall] } }] },
       { choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{ ...chatCall, function: { name: call.name, arguments: "[]" } }] } }] },
@@ -230,7 +486,9 @@ export function registerDiTests(test) {
       await assert.rejects(mockProvider("chat-completions", [reply]).provider.complete({ messages: [] }), /malformed/);
     }
     await assert.rejects(mockProvider("responses", [{ ...fixtures.responses[0], status: "incomplete" }]).provider.complete({ messages: [] }), /malformed/);
-    await assert.rejects(mockProvider("anthropic", [{ ...fixtures.anthropic[0], stop_reason: "max_tokens" }]).provider.complete({ messages: [] }), /malformed/);
+    await assert.rejects(mockProvider("chat-completions", [{ choices: [{ finish_reason: "length", message: { role: "assistant", content: "partial", tool_calls: [chatCall] } }] }]).provider.complete({ messages: [] }), /output token limit/);
+    await assert.rejects(mockProvider("responses", [{ ...fixtures.responses[0], status: "incomplete", incomplete_details: { reason: "max_output_tokens" } }]).provider.complete({ messages: [] }), /output token limit/);
+    await assert.rejects(mockProvider("anthropic", [{ ...fixtures.anthropic[0], stop_reason: "max_tokens" }]).provider.complete({ messages: [] }), /output token limit/);
   });
 
   test("DI transport bounds payloads and keeps remote errors and credentials private", async () => {

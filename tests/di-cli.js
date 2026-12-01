@@ -5,8 +5,10 @@ import { join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { spawnSync } from "node:child_process";
 import { PassThrough } from "node:stream";
-import { runDi } from "../src/di/cli.js";
+import { runDi, readConfig, writeConfig, diProviderPreset } from "../src/di/cli.js";
+import { createProvider } from "../src/di/provider.js";
 import { createWorkspaceTools } from "../src/di/workspace.js";
+import { createProjectTools } from "../src/di/project-tools.js";
 
 async function fixture(run) {
   const root = mkdtempSync(join(tmpdir(), "niral-di-cli-"));
@@ -19,6 +21,32 @@ async function fixture(run) {
 }
 
 export function registerDiCliTests(test) {
+  test("DI setup persists optional output budgets and rejects invalid values", async () => {
+    await fixture(async ({ env, output, setup }) => {
+      await runDi([...setup, "--max-output-tokens", "32768"], { env, output });
+      const file = join(env.NIRAL_HOME, "di.json");
+      assert.equal(readConfig(file).maxOutputTokens, 32768);
+      for (const value of ["0", "-1", "1.5", "bad", "Infinity", "9007199254740992"]) {
+        await assert.rejects(runDi([...setup, "--replace", "--max-output-tokens", value], { env, output }), /maxOutputTokens must be a positive integer/);
+        assert.equal(readConfig(file).maxOutputTokens, 32768);
+      }
+      await runDi([...setup, "--replace"], { env, output });
+      assert.equal(Object.hasOwn(readConfig(file), "maxOutputTokens"), false);
+    });
+  });
+
+  test("DI hosts share validated configuration and support NiralScript files", async () => {
+    await fixture(async ({ root, env }) => {
+      const config = { protocol: "responses", baseURL: "http://localhost:9999/v1", model: "chosen", auth: "none" };
+      writeConfig(env.NIRAL_HOME, config);
+      assert.deepEqual(readConfig(join(env.NIRAL_HOME, "di.json")), config);
+      assert.throws(() => writeConfig(env.NIRAL_HOME, { ...config, apiKey: "never-store" }), /invalid configuration/);
+      writeFileSync(join(root, "sample.nrs"), "state total = 0;");
+      const reader = createWorkspaceTools({ root, home: env.NIRAL_HOME, readOnly: true }).find(tool => tool.name === "read_file");
+      assert.equal(reader.validate({ path: "sample.nrs" }), true);
+      assert.equal(reader.execute({ path: "sample.nrs" }).content, "state total = 0;");
+    });
+  });
   test("DI setup readline handles terminal answers, Ctrl-C and EOF", async () => {
     for (const mode of ["answers", "interrupt", "eof"]) await fixture(async ({ env, output }) => {
       const input = new PassThrough();
@@ -120,11 +148,184 @@ export function registerDiCliTests(test) {
       await runDi(setup, { env, output });
       const file = join(env.NIRAL_HOME, "di.json");
       const stored = readFileSync(file, "utf8");
-      for (const endpoint of ["not a URL", "http://resource.example", "https://user:secret@resource.example", "https://resource.example/openai/responses", "https://resource.example/openai/v1/responses", "https://resource.example/?api-version=preview", "https://resource.example/#fragment"]) {
+      for (const endpoint of ["not a URL", "http://resource.example", "https://user:secret@resource.example", "https://resource.example/openai/responses", "https://resource.example/unknown", "https://resource.example/?api-key=secret", "https://resource.example/?api-version=", "https://resource.example/?api-version=one&api-version=two", "https://resource.example/#fragment"]) {
         const answers = ["azure", endpoint];
         await assert.rejects(runDi(["setup", "--replace"], { env, output, question: async () => answers.shift() }), /Azure/);
         assert.equal(readFileSync(file, "utf8"), stored);
       }
+    });
+  });
+
+  test("DI Azure full URLs preserve request paths, protocols and API versions on resave", async () => {
+    for (const [path, protocol, operation] of [
+      ["/openai/v1/responses", "responses", "/openai/v1/responses"],
+      ["/openai/v1/chat/completions/", "chat-completions", "/openai/v1/chat/completions"],
+      ["/openai/deployments/exact-model/chat/completions?api-version=2024-10-21", "chat-completions", "/openai/deployments/exact-model/chat/completions?api-version=2024-10-21"],
+      ["/openai/responses?api-version=2025-04-01-preview", "responses", "/openai/responses?api-version=2025-04-01-preview"],
+      ["/?api-version=preview", "responses", "/openai/v1/responses?api-version=preview"],
+    ]) {
+      const host = "https://resource.services.ai.azure.com";
+      const preset = diProviderPreset("azure", host + path);
+      assert.equal(preset.protocol, protocol);
+      assert.deepEqual(diProviderPreset("azure", preset.baseURL, preset), preset);
+      let requests = 0;
+      const provider = createProvider({ ...preset, model: "exact-model", apiKey: "fake-key" }, { fetchImpl: async (url, init) => {
+        requests++;
+        assert.equal(String(url), host + operation);
+        assert.equal(init.headers["api-key"], "fake-key");
+        assert.equal(JSON.parse(init.body).model, "exact-model");
+        return Response.json(protocol === "responses" ? { status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Done" }] }] } : { choices: [{ finish_reason: "stop", message: { role: "assistant", content: "Done" } }] });
+      } });
+      assert.equal((await provider.complete({ messages: [] })).content, "Done");
+      assert.equal(requests, 1);
+    }
+  });
+
+  test("the CLI offers the same project tools as Studio, read-only where it should", async () => {
+    await fixture(async ({ root, env }) => {
+      const cliPath = fileURLToPath(new URL("../bin/niral.js", import.meta.url));
+      const names = (readOnly) => [
+        ...createWorkspaceTools({ root, home: env.NIRAL_HOME, readOnly }),
+        ...createProjectTools({ root, cliPath, readOnly }),
+      ].map((tool) => tool.name);
+
+      // A terminal user gets the project tools, not just the file tools.
+      const full = names(false);
+      for (const tool of ["search_files", "check_file", "patch_file", "run_tests", "security_check", "git_status", "git_diff", "git_log"]) {
+        assert.ok(full.includes(tool), `${tool} is available to the CLI`);
+      }
+
+      // Read-only mode withholds anything that changes the project.
+      const restricted = names(true);
+      for (const tool of ["write_file", "patch_file", "run_tests"]) {
+        assert.equal(restricted.includes(tool), false, `${tool} is withheld in read-only mode`);
+      }
+      assert.ok(restricted.includes("git_status") && restricted.includes("security_check"), "inspection stays available");
+
+      // Git tools report rather than throwing outside a repository.
+      const status = createProjectTools({ root, cliPath }).find((tool) => tool.name === "git_status");
+      const result = await status.execute({}, {});
+      assert.equal(typeof result.repository, "boolean");
+
+      // Arguments that could reach git as flags are rejected.
+      const diff = createProjectTools({ root, cliPath }).find((tool) => tool.name === "git_diff");
+      assert.equal(diff.validate({ path: "--upload-pack=evil" }), false);
+      assert.equal(diff.validate({ path: "routes/index.niral" }), true);
+    });
+  });
+
+  test("search ranks multi-word queries and matches quoted phrases literally", async () => {
+    await fixture(async ({ root, env }) => {
+      mkdirSync(join(root, "lib"), { recursive: true });
+      writeFileSync(join(root, "lib", "session.js"), "export function sessionCookieExpiry(store) {\n  return store.maxAge;\n}\n");
+      writeFileSync(join(root, "lib", "notes.js"), "// a long comment mentioning session and cookie and expiry without defining anything at all here\nexport const unrelated = 1;\n");
+      const search = createWorkspaceTools({ root, home: env.NIRAL_HOME }).find((tool) => tool.name === "search_files");
+
+      // Several words are scored, so the definition outranks the prose mention.
+      const ranked = search.execute({ query: "session cookie expiry", pathFilter: "" }, {});
+      assert.deepEqual(ranked.terms, ["session", "cookie", "expiry"]);
+      assert.equal(ranked.matches[0].path, "lib/session.js", "the definition ranks first");
+
+      // A line matching only one term still appears, rather than being required.
+      const partial = search.execute({ query: "expiry nonexistentword", pathFilter: "" }, {});
+      assert.ok(partial.matches.length > 0, "partial matches are kept");
+
+      // A quoted phrase is literal: no ranking, no splitting into words.
+      const phrase = search.execute({ query: '"sessionCookieExpiry"', pathFilter: "" }, {});
+      assert.equal(phrase.terms, undefined);
+      assert.ok(phrase.matches.every((match) => match.path === "lib/session.js"));
+      assert.equal(search.execute({ query: '"session cookie expiry"', pathFilter: "" }, {}).matches.length, 0, "the exact phrase does not appear");
+
+      // Results carry no internal scoring field.
+      assert.equal(Object.hasOwn(ranked.matches[0], "score"), false);
+    });
+  });
+
+  test("check_file uses the right compiler for each project language", async () => {
+    await fixture(async ({ root, env }) => {
+      const check = createWorkspaceTools({ root, home: env.NIRAL_HOME }).find((tool) => tool.name === "check_file");
+      const cases = {
+        // Niral components compile through the component compiler.
+        "good.niral": ["<script>let a = $state(1)</script><h1>{a}</h1>", true],
+        "bad.niral": ["<div><h1>unclosed</h1>", false],
+        // NiralScript is a different language and is typechecked, not just parsed.
+        "good.nrs": ["state count: number = 0\nexport function inc(): number { count += 1; return count }", true],
+        "typed.nrs": ['state count: number = "not a number"', false],
+        "unresolved.nrs": ["export function f(): number { return missing }", false],
+        // JSX/TSX are a surface syntax for the same component compiler.
+        "good.tsx": ["export default function Page() { let n = $state(0); return (<h1>{n}</h1>); }", true],
+        "bad.tsx": ["export default function Page() { return (<div><h1>x</h1>); }", false],
+        // TypeScript has its annotations stripped before parsing.
+        "good.ts": ["export function add(a: number, b: number): number { return a + b }", true],
+        "bad.ts": ["export function add(a: number { return a }", false],
+      };
+      for (const [name, [source]] of Object.entries(cases)) writeFileSync(join(root, name), source);
+      for (const [name, [, expected]] of Object.entries(cases)) {
+        const result = await check.execute({ path: name }, {});
+        assert.equal(result.checked, true, name);
+        assert.equal(result.ok, expected, `${name} should ${expected ? "pass" : "fail"}`);
+        if (!expected) assert.ok(result.error.message, `${name} reports why`);
+      }
+      // NiralScript errors carry their compiler's codes, not a generic message.
+      assert.match((await check.execute({ path: "typed.nrs" }, {})).error.code, /^NRS/);
+      // Unsupported formats say so rather than reporting a false pass.
+      writeFileSync(join(root, "notes.md"), "# notes");
+      assert.equal((await check.execute({ path: "notes.md" }, {})).checked, false);
+    });
+  });
+
+  test("DI patches part of a file, including files too large to rewrite", async () => {
+    await fixture(async ({ root, env }) => {
+      const tools = createWorkspaceTools({ root, home: env.NIRAL_HOME });
+      const read = tools.find((tool) => tool.name === "read_file");
+      const patch = tools.find((tool) => tool.name === "patch_file");
+
+      writeFileSync(join(root, "app.js"), "const a = 1;\nconst b = 1;\nconst c = 3;\n");
+      const hash = () => read.execute({ path: "app.js" }).hash;
+
+      // Several anchors resolve against the original text and apply together.
+      const result = patch.execute({ path: "app.js", expectedHash: hash(), edits: [
+        { oldText: "const c = 3;", newText: "const c = 33;" },
+        { oldText: "const a = 1;", newText: "const a = 11;" },
+      ] }, {});
+      assert.equal(result.edits, 2);
+      assert.equal(readFileSync(join(root, "app.js"), "utf8"), "const a = 11;\nconst b = 1;\nconst c = 33;\n");
+
+      // Anything ambiguous, absent, overlapping, stale or inert is refused.
+      const refuses = (edits, pattern, expectedHash = hash()) =>
+        assert.throws(() => patch.execute({ path: "app.js", expectedHash, edits }, {}), pattern);
+      refuses([{ oldText: "= 1", newText: "= 9" }], /matched more than once/);
+      refuses([{ oldText: "missing", newText: "x" }], /did not match/);
+      refuses([{ oldText: "const a = 11;\nconst b", newText: "X" }, { oldText: "const b = 1;", newText: "Y" }], /overlap/);
+      refuses([{ oldText: "const b = 1;", newText: "const b = 1;" }], /unchanged/);
+      refuses([{ oldText: "const b = 1;", newText: "X" }], /read it again/, "0".repeat(64));
+      assert.equal(readFileSync(join(root, "app.js"), "utf8"), "const a = 11;\nconst b = 1;\nconst c = 33;\n");
+
+      // A file far past the 24 KiB whole-file write limit is still editable:
+      // read_file pages through it and the hash covers the whole file.
+      const large = `// head\nconst pad = "${"x".repeat(60000)}";\n// TARGET\n`;
+      writeFileSync(join(root, "large.js"), large);
+      const writer = tools.find((tool) => tool.name === "write_file");
+      const page = read.execute({ path: "large.js" });
+      assert.equal(page.truncated, true, "a large file is returned one page at a time");
+      assert.equal(page.lines, 4);
+      assert.equal(writer.validationIssue({ path: "large.js", content: large, expectedHash: page.hash }), "content_size");
+      // Paging walks the whole file without skipping or repeating a line.
+      let seen = "";
+      let cursor = page;
+      let seenLines = 0;
+      for (let guard = 0; guard < 10; guard++) {
+        assert.equal(cursor.startLine, seenLines + 1, "pages are contiguous");
+        seenLines = cursor.endLine;
+        seen += (seen ? "\n" : "") + cursor.content;
+        if (!cursor.truncated) break;
+        cursor = read.execute({ path: "large.js", startLine: cursor.nextStartLine });
+      }
+      assert.equal(cursor.truncated, false);
+      assert.equal(seenLines, page.lines);
+      assert.equal(seen, large, "the pages reassemble into the original file");
+      patch.execute({ path: "large.js", expectedHash: page.hash, edits: [{ oldText: "// TARGET", newText: "// PATCHED" }] }, {});
+      assert.match(readFileSync(join(root, "large.js"), "utf8"), /\/\/ PATCHED/);
     });
   });
 
@@ -155,7 +356,7 @@ export function registerDiCliTests(test) {
       const aborted = new AbortController(); aborted.abort();
       assert.throws(() => write.execute({ path: "aborted.js", content: "no", expectedHash: null }, { signal: aborted.signal }));
       assert.equal(existsSync(join(root, "aborted.js")), false);
-      assert.deepEqual(createWorkspaceTools({ root, home: env.NIRAL_HOME, readOnly: true }).map((tool) => tool.name), ["list_files", "read_file"]);
+      assert.deepEqual(createWorkspaceTools({ root, home: env.NIRAL_HOME, readOnly: true }).map((tool) => tool.name), ["list_files", "search_files", "read_file", "check_file"]);
     });
   });
 

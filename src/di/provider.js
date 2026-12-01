@@ -2,8 +2,10 @@ const PROTOCOLS = new Set(["chat-completions", "responses", "anthropic"]);
 const AUTH = new Set(["bearer", "api-key", "x-api-key", "none"]);
 const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 
-function invalidResponse() {
-  return new Error("DI: malformed or unsupported provider response");
+function invalidResponse(code = "DI_RESPONSE_UNSUPPORTED") {
+  const error = new Error("DI: malformed or unsupported provider response");
+  error.code = code;
+  return error;
 }
 
 function positiveInteger(value, name) {
@@ -14,9 +16,9 @@ function toolCall(id, name, args) {
   if (typeof id !== "string" || !id || id.length > 256 || typeof name !== "string" || !TOOL_NAME.test(name)) throw invalidResponse();
   let input = args;
   if (typeof args === "string") {
-    try { input = JSON.parse(args); } catch { throw invalidResponse(); }
+    try { input = JSON.parse(args); } catch { throw invalidResponse("DI_RESPONSE_TOOL_ARGUMENTS"); }
   }
-  if (!input || typeof input !== "object" || Array.isArray(input)) throw invalidResponse();
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw invalidResponse("DI_RESPONSE_TOOL_ARGUMENTS");
   return { id, name, arguments: input };
 }
 
@@ -25,6 +27,7 @@ function tokenCount(value) {
 }
 
 function decode(protocol, data) {
+  if (data?.error != null) throw invalidResponse("DI_RESPONSE_PROVIDER_ERROR");
   let content = "";
   let toolCalls = [];
   let native;
@@ -32,7 +35,10 @@ function decode(protocol, data) {
   if (protocol === "chat-completions") {
     const choice = data?.choices?.[0];
     const message = choice?.message;
-    if (!message || message.role !== "assistant" || !["stop", "tool_calls"].includes(choice.finish_reason)) throw invalidResponse();
+    if (choice?.finish_reason === "length") throw new Error("DI: provider output token limit reached");
+    if (choice?.finish_reason === "content_filter") throw invalidResponse("DI_RESPONSE_FILTERED");
+    if (!message || message.role !== "assistant") throw invalidResponse("DI_RESPONSE_PROTOCOL");
+    if (!["stop", "tool_calls"].includes(choice.finish_reason)) throw invalidResponse("DI_RESPONSE_INCOMPLETE");
     if (message.content != null && typeof message.content !== "string") throw invalidResponse();
     if (message.function_call) throw invalidResponse();
     content = message.content ?? "";
@@ -46,7 +52,10 @@ function decode(protocol, data) {
     if ((choice.finish_reason === "tool_calls") !== (toolCalls.length > 0)) throw invalidResponse();
     native = message;
   } else if (protocol === "responses") {
-    if (data?.status !== "completed" || !Array.isArray(data.output)) throw invalidResponse();
+    if (data?.status === "incomplete" && data.incomplete_details?.reason === "max_output_tokens") throw new Error("DI: provider output token limit reached");
+    if (data?.status === "incomplete" && data.incomplete_details?.reason === "content_filter") throw invalidResponse("DI_RESPONSE_FILTERED");
+    if (!Array.isArray(data?.output) || typeof data?.status !== "string") throw invalidResponse("DI_RESPONSE_PROTOCOL");
+    if (data.status !== "completed") throw invalidResponse("DI_RESPONSE_INCOMPLETE");
     native = data.output;
     for (const item of native) {
       if (item?.type === "function_call") {
@@ -62,7 +71,9 @@ function decode(protocol, data) {
       } else if (item?.type !== "reasoning") throw invalidResponse();
     }
   } else {
-    if (data?.role !== "assistant" || !Array.isArray(data.content) || !["end_turn", "tool_use", "stop_sequence", "refusal"].includes(data.stop_reason)) throw invalidResponse();
+    if (data?.stop_reason === "max_tokens") throw new Error("DI: provider output token limit reached");
+    if (data?.role !== "assistant" || !Array.isArray(data.content)) throw invalidResponse("DI_RESPONSE_PROTOCOL");
+    if (!["end_turn", "tool_use", "stop_sequence", "refusal"].includes(data.stop_reason)) throw invalidResponse("DI_RESPONSE_INCOMPLETE");
     native = data.content;
     refused = data.stop_reason === "refusal";
     for (const block of native) {
@@ -76,7 +87,7 @@ function decode(protocol, data) {
     if ((data.stop_reason === "tool_use") !== (toolCalls.length > 0)) throw invalidResponse();
   }
   if (new Set(toolCalls.map((call) => call.id)).size !== toolCalls.length) throw invalidResponse();
-  if (!toolCalls.length && !content && !refused) throw invalidResponse();
+  if (!toolCalls.length && !content && !refused) throw invalidResponse("DI_RESPONSE_EMPTY");
   if (refused && toolCalls.length) throw invalidResponse();
   const usage = data.usage ?? {};
   return {
@@ -89,6 +100,23 @@ function decode(protocol, data) {
       cacheWriteTokens: tokenCount(usage.cache_creation_input_tokens),
     },
   };
+}
+
+const IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);
+
+/** A user turn carrying images, spelled the way each protocol expects. */
+function userBlocks(protocol, message) {
+  const blocks = [];
+  for (const image of message.images) {
+    if (!IMAGE_TYPES.has(image.mediaType) || typeof image.data !== "string" || !image.data) {
+      throw new Error("DI: unsupported image attachment");
+    }
+    if (protocol === "chat-completions") blocks.push({ type: "image_url", image_url: { url: `data:${image.mediaType};base64,${image.data}` } });
+    else if (protocol === "responses") blocks.push({ type: "input_image", image_url: `data:${image.mediaType};base64,${image.data}` });
+    else blocks.push({ type: "image", source: { type: "base64", media_type: image.mediaType, data: image.data } });
+  }
+  const text = protocol === "responses" ? { type: "input_text", text: message.content } : { type: "text", text: message.content };
+  return [...blocks, text];
 }
 
 function encodeMessages(protocol, messages) {
@@ -109,14 +137,15 @@ function encodeMessages(protocol, messages) {
         else result.push({ role: "user", content: [block] });
       }
     } else if (message.role === "user" && typeof message.content === "string") {
-      result.push({ role: "user", content: message.content });
+      if (message.images?.length) result.push({ role: "user", content: userBlocks(protocol, message) });
+      else result.push({ role: "user", content: message.content });
     } else throw new Error("DI: unsupported conversation message");
   }
   return result;
 }
 
 async function readJSON(response, maxBytes) {
-  if (!response.body) throw invalidResponse();
+  if (!response.body) throw invalidResponse("DI_RESPONSE_JSON");
   const reader = response.body.getReader();
   const chunks = [];
   let size = 0;
@@ -128,8 +157,121 @@ async function readJSON(response, maxBytes) {
       if (size > maxBytes) throw new Error("DI: provider response exceeded the byte limit");
       chunks.push(Buffer.from(value));
     }
-    try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { throw invalidResponse(); }
+    try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { throw invalidResponse("DI_RESPONSE_JSON"); }
   } finally {
+    await reader.cancel().catch(() => {});
+    reader.releaseLock();
+  }
+}
+
+async function readEventStream(response, maxBytes, protocol, onText, onTool, signal) {
+  if (!response.body) throw invalidResponse("DI_RESPONSE_INCOMPLETE");
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let lines = [];
+  let size = 0;
+  let ended = false;
+  let data;
+  const message = { role: "assistant", content: "" };
+  const calls = new Map();
+  const inputs = new Map();
+  const notifyTool = name => { if (typeof name === "string" && TOOL_NAME.test(name)) onTool?.(name); };
+  const text = value => { if (typeof value !== "string") throw invalidResponse(); if (value) onText(value); };
+  function consume() {
+    if (!lines.length) return;
+    const payload = lines.join("\n");
+    lines = [];
+    if (ended) throw invalidResponse();
+    if (payload === "[DONE]" && protocol === "chat-completions") { ended = true; return; }
+    let event;
+    try { event = JSON.parse(payload); } catch { throw invalidResponse("DI_RESPONSE_JSON"); }
+    if (event.error || event.type === "error") throw invalidResponse("DI_RESPONSE_PROVIDER_ERROR");
+    if (protocol === "responses") {
+      if (["response.completed", "response.incomplete", "response.failed"].includes(event.type)) { data = event.response; ended = true; }
+      else if (["response.output_text.delta", "response.refusal.delta"].includes(event.type)) text(event.delta);
+      else if (event.type === "response.output_item.added" && event.item?.type === "function_call") notifyTool(event.item.name);
+    } else if (protocol === "chat-completions") {
+      data ??= { choices: [{ message, finish_reason: null }] };
+      if (event.usage) data.usage = event.usage;
+      const choice = event.choices?.find(item => item.index === 0);
+      if (!choice) return;
+      if (choice.finish_reason != null) data.choices[0].finish_reason = choice.finish_reason;
+      const delta = choice.delta || {};
+      for (const [key, value] of Object.entries(delta)) {
+        if (key === "role") { if (value !== "assistant") throw invalidResponse(); }
+        else if (key === "tool_calls") {
+          if (!Array.isArray(value)) throw invalidResponse();
+          for (const part of value) {
+            if (!Number.isSafeInteger(part.index) || part.index < 0) throw invalidResponse();
+            const call = calls.get(part.index) || { id: "", type: "function", function: { name: "", arguments: "" } };
+            if (part.id) call.id += part.id;
+            if (part.type && part.type !== "function") throw invalidResponse();
+            if (part.function?.name) { call.function.name += part.function.name; notifyTool(call.function.name); }
+            if (part.function?.arguments != null) {
+              if (typeof part.function.arguments !== "string") throw invalidResponse("DI_RESPONSE_TOOL_ARGUMENTS");
+              call.function.arguments += part.function.arguments;
+            }
+            calls.set(part.index, call);
+          }
+          message.tool_calls = [...calls.values()];
+        } else if (typeof value === "string") {
+          if (!Object.hasOwn(message, key)) Object.defineProperty(message, key, { value: "", writable: true, enumerable: true, configurable: true });
+          message[key] += value;
+          if (key === "content" || key === "refusal") text(value);
+        } else if (value != null) throw invalidResponse();
+      }
+    } else {
+      if (event.type === "message_start") data = event.message;
+      else if (event.type === "content_block_start") {
+        if (!data || !Array.isArray(data.content) || !Number.isSafeInteger(event.index) || event.index !== data.content.length) throw invalidResponse();
+        data.content.push(event.content_block);
+        if (event.content_block?.type === "text") text(event.content_block.text);
+        if (event.content_block?.type === "tool_use") notifyTool(event.content_block.name);
+      } else if (event.type === "content_block_delta") {
+        const block = data?.content?.[event.index];
+        if (!block) throw invalidResponse();
+        const delta = event.delta;
+        if (delta?.type === "text_delta" && block.type === "text") { text(delta.text); block.text += delta.text; }
+        else if (delta?.type === "input_json_delta" && block.type === "tool_use" && typeof delta.partial_json === "string") inputs.set(event.index, (inputs.get(event.index) || "") + delta.partial_json);
+        else if (delta?.type === "thinking_delta" && block.type === "thinking" && typeof delta.thinking === "string") block.thinking += delta.thinking;
+        else if (delta?.type === "signature_delta" && typeof delta.signature === "string") block.signature = (block.signature || "") + delta.signature;
+        else throw invalidResponse();
+      } else if (event.type === "message_delta") {
+        if (!data) throw invalidResponse();
+        Object.assign(data, event.delta, { usage: { ...data.usage, ...event.usage } });
+      } else if (event.type === "message_stop") ended = true;
+    }
+  }
+  function drain() {
+    let newline;
+    while ((newline = buffer.indexOf("\n")) !== -1) {
+      const line = buffer.slice(0, newline).replace(/\r$/, "");
+      buffer = buffer.slice(newline + 1);
+      if (!line) consume();
+      else if (line.startsWith("data:")) lines.push(line.slice(5).replace(/^ /, ""));
+    }
+  }
+  const abort = () => { void reader.cancel().catch(() => {}); };
+  signal.addEventListener("abort", abort, { once: true });
+  try {
+    signal.throwIfAborted();
+    while (!ended) {
+      const { done, value } = await reader.read();
+      signal.throwIfAborted();
+      if (done) { buffer += decoder.decode(); drain(); break; }
+      size += value.byteLength;
+      if (size > maxBytes) throw new Error("DI: provider response exceeded the byte limit");
+      buffer += decoder.decode(value, { stream: true });
+      drain();
+    }
+    if (!ended || !data) throw invalidResponse("DI_RESPONSE_INCOMPLETE");
+    for (const [index, input] of inputs) {
+      try { data.content[index].input = JSON.parse(input); } catch { throw invalidResponse("DI_RESPONSE_TOOL_ARGUMENTS"); }
+    }
+    return data;
+  } finally {
+    signal.removeEventListener("abort", abort);
     await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
@@ -138,14 +280,15 @@ async function readJSON(response, maxBytes) {
 export function createProvider({
   protocol, baseURL, model, apiKey, getCredential,
   auth = protocol === "anthropic" ? "x-api-key" : "bearer",
-  apiVersion, maxOutputTokens = 4096, timeoutMs = 120000,
+  apiVersion, maxOutputTokens, timeoutMs = 120000,
   maxRequestBytes = 2 * 1024 * 1024, maxResponseBytes = 4 * 1024 * 1024,
 }, { fetchImpl = globalThis.fetch } = {}) {
   if (!PROTOCOLS.has(protocol)) throw new Error("DI: unsupported API protocol");
   if (!AUTH.has(auth)) throw new Error("DI: unsupported authentication mode");
   if (typeof model !== "string" || !model.trim()) throw new Error("DI: an explicit model is required");
   if (getCredential != null && typeof getCredential !== "function") throw new Error("DI: getCredential must be a function");
-  for (const [name, value] of Object.entries({ maxOutputTokens, timeoutMs, maxRequestBytes, maxResponseBytes })) positiveInteger(value, name);
+  if (maxOutputTokens !== undefined) positiveInteger(maxOutputTokens, "maxOutputTokens");
+  for (const [name, value] of Object.entries({ timeoutMs, maxRequestBytes, maxResponseBytes })) positiveInteger(value, name);
   if (timeoutMs > 2147483647) throw new Error("DI: timeoutMs is too large");
   let url;
   try { url = new URL(baseURL); } catch { throw new Error("DI: a valid API base URL is required"); }
@@ -160,7 +303,8 @@ export function createProvider({
 
   return Object.freeze({
     protocol,
-    async complete({ system = "", messages, tools = [], signal }) {
+    async complete({ system = "", messages, tools = [], signal, onText, onTool }) {
+      if (onText != null && typeof onText !== "function") throw new Error("DI: onText must be a function");
       signal?.throwIfAborted();
       const history = encodeMessages(protocol, messages);
       const definitions = tools.map(({ name, description, parameters }) => {
@@ -169,9 +313,9 @@ export function createProvider({
         const definition = { name, description, parameters, strict: false };
         return protocol === "responses" ? { type: "function", ...definition } : { type: "function", function: definition };
       });
-      const body = { model, stream: false, ...(definitions.length ? { tools: definitions } : {}) };
+      const body = { model, stream: typeof onText === "function", ...(definitions.length ? { tools: definitions } : {}) };
       if (protocol === "responses") Object.assign(body, { instructions: system, input: history, store: false, include: ["reasoning.encrypted_content"], max_output_tokens: maxOutputTokens });
-      else if (protocol === "anthropic") Object.assign(body, { system, messages: history, max_tokens: maxOutputTokens });
+      else if (protocol === "anthropic") Object.assign(body, { system, messages: history, max_tokens: maxOutputTokens ?? 4096 });
       else Object.assign(body, { messages: [...(system ? [{ role: "system", content: system }] : []), ...history], max_completion_tokens: maxOutputTokens });
       const serialized = JSON.stringify(body);
       if (Buffer.byteLength(serialized) > maxRequestBytes) throw new Error("DI: request exceeded the byte limit");
@@ -198,10 +342,15 @@ export function createProvider({
         throw new Error(`DI: provider HTTP ${response.status}; check endpoint, model, authentication and quota`);
       }
       let data;
-      try { data = await readJSON(response, maxResponseBytes); } catch (error) {
+      try {
+        data = onText && response.headers.get("content-type")?.includes("text/event-stream")
+          ? await readEventStream(response, maxResponseBytes, protocol, onText, onTool, requestSignal)
+          : await readJSON(response, maxResponseBytes);
+      } catch (error) {
         signal?.throwIfAborted();
         if (requestSignal.aborted) throw new Error("DI: provider request timed out");
         if (error.message === "DI: provider response exceeded the byte limit") throw error;
+        if (error.code?.startsWith("DI_RESPONSE_")) throw invalidResponse(error.code);
         throw invalidResponse();
       }
       signal?.throwIfAborted();
