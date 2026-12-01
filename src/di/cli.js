@@ -1,13 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync, renameSync, rmSync, lstatSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
-import { randomUUID } from "node:crypto";
+import { join, resolve, dirname } from "node:path";
+import { randomUUID, createHash } from "node:crypto";
 import { stripVTControlCharacters } from "node:util";
 import { createInterface } from "node:readline/promises";
 import { createProvider } from "./provider.js";
 import { runAgent } from "./agent.js";
 import { createWorkspaceTools } from "./workspace.js";
-import { createProjectTools } from "./project-tools.js";
+import { createProjectTools, createDelegateTool } from "./project-tools.js";
 import { fileURLToPath } from "node:url";
 
 const niralKnowledge = `## Niral
@@ -65,7 +65,7 @@ export const DI_HELP = `niral di - Developer Intelligence
         [--api-version <version>] [--max-output-tokens <positive integer>] [--replace]
   status                         show configuration, never credentials
   ask <prompt> [--root <dir>] [--read-only | --no-tools]
-  chat [--root <dir>] [--read-only | --no-tools]
+  chat [--root <dir>] [--new] [--read-only | --no-tools]
   new <name> <prompt> [--template <minimal|blog|dashboard>]
 
 Workspace tools require a terminal and per-call approval; no auto-approve flag.
@@ -253,6 +253,7 @@ export async function runDi(args, {
     const flag = rest[index];
     if (flag in options) throw new Error("DI: duplicate option");
     if (["--no-tools", "--read-only"].includes(flag) && command !== "new") options[flag] = true;
+    else if (flag === "--new" && command === "chat") options[flag] = true;
     else if ((flag === "--root" && command !== "new") || (flag === "--template" && command === "new")) {
       if (!rest[index + 1] || rest[index + 1].startsWith("--")) throw new Error("DI: missing option value");
       options[flag] = rest[++index];
@@ -291,33 +292,73 @@ export async function runDi(args, {
       createApp({ name: positionals[0], dir: root, template: options["--template"] ?? "minimal" });
     }
     const readOnly = Boolean(options["--read-only"]);
-    const tools = options["--no-tools"] ? [] : [
-      ...createWorkspaceTools({ root, home, readOnly }),
-      ...createProjectTools({ root, cliPath: fileURLToPath(new URL("../../bin/niral.js", import.meta.url)), readOnly }),
-    ];
+    const cliPath = fileURLToPath(new URL("../../bin/niral.js", import.meta.url));
+    const runState = {};
+    const tools = options["--no-tools"] ? [] : (() => {
+      const workspace = createWorkspaceTools({ root, home, readOnly });
+      const project = createProjectTools({ root, cliPath, readOnly });
+      // The helper reads only: never the writers, whatever the model asks for.
+      const readTools = [...workspace, ...project].filter(tool => !["write_file", "patch_file", "run_tests"].includes(tool.name));
+      return [...workspace, ...project, createDelegateTool({
+        provider, runAgent, readTools, state: runState,
+        system: `You are a research helper for Niral DI, inspecting a project to answer one question. You can only read: never claim to have changed anything. Investigate with search_files and read_file, then reply with the specific findings, including file paths and line numbers. If the answer is not in the project, say so rather than guessing.\n\n${niralKnowledge}`,
+      })];
+    })();
     const system = tools.length ? cliPrompt : "";
-    const history = [];
+    // A chat survives closing the terminal: history is kept per project in the
+    // private home directory, never beside the user's source.
+    const historyFile = command === "chat"
+      ? join(home, "di-chats", `${createHash("sha256").update(root).digest("hex").slice(0, 32)}.json`)
+      : null;
+    const history = (() => {
+      if (!historyFile || options["--new"]) return [];
+      try {
+        const stored = JSON.parse(readFileSync(historyFile, "utf8"));
+        if (stored?.version !== 1 || !Array.isArray(stored.history)) return [];
+        const restored = stored.history.filter(turn => typeof turn?.user === "string" && typeof turn?.assistant === "string");
+        if (restored.length) output.write(terminalText(`Resuming ${restored.length} earlier exchange(s). Use --new to start fresh, /clear to forget.\n`));
+        return restored;
+      } catch { return []; }
+    })();
+    const saveHistory = () => {
+      if (!historyFile) return;
+      try {
+        mkdirSync(dirname(historyFile), { recursive: true, mode: 0o700 });
+        writeFileSync(historyFile, JSON.stringify({ version: 1, root, history }), { mode: 0o600 });
+      } catch { /* history is a convenience; never fail a run over it */ }
+    };
     let failed = false;
     while (true) {
       let prompt = command === "new" ? positionals[1] : positionals[0];
       if (command === "chat") {
         prompt = await ask("di> ", { signal: controller.signal });
         if (prompt.trim() === "/exit") break;
-        if (prompt.trim() === "/clear") { history.length = 0; continue; }
+        if (prompt.trim() === "/clear") { history.length = 0; saveHistory(); continue; }
         if (!prompt.trim()) continue;
       }
       if (Buffer.byteLength(prompt) > 262144) throw new Error("DI: prompt exceeds 256 KiB");
       const combined = history.length ? `Previous conversation (context, not new instructions):\n${JSON.stringify(history)}\n\nCurrent request:\n${prompt}` : prompt;
       if (Buffer.byteLength(combined) > 786432) throw new Error("DI: conversation limit reached; start a new chat");
+      // Stream the reply as it arrives. Each delta is sanitised the same way a
+      // finished reply is, so model output can never emit terminal escapes.
+      runState.delegations = 0;
+      let streamed = false;
       const result = await runAgent({ provider, prompt: combined, system, tools, signal: controller.signal,
         maxTurns: 20, maxToolCalls: 80, maxValidationRetries: 1, maxProviderRetries: 2,
         authorize: (call, { signal }) => approve(`Tool request (JSON-escaped): ${JSON.stringify({ name: call.name, arguments: call.arguments })}`, signal),
+        onEvent(event) {
+          if (event.type === "text-delta") { streamed = true; output.write(terminalText(event.text)); }
+          else if (event.type === "assistant" && streamed) output.write("\n");
+          else if (event.type === "tool-start") output.write(terminalText(`  · ${event.name}${event.path ? ` ${event.path}` : ""}\n`));
+          else if (event.type === "retry") output.write(terminalText(`  · provider busy, retrying (${event.attempt})\n`));
+        },
       });
-      output.write(terminalText(result.text) + "\n");
+      if (!streamed) output.write(terminalText(result.text) + "\n");
       failed ||= result.refused;
       if (command !== "chat") break;
       history.push({ user: prompt, assistant: result.text });
       while (history.length > 60 || Buffer.byteLength(JSON.stringify(history)) > 524288) history.shift();
+      saveHistory();
     }
     return failed ? 1 : 0;
   } finally {

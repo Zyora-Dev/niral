@@ -8,7 +8,7 @@ import { PassThrough } from "node:stream";
 import { runDi, readConfig, writeConfig, diProviderPreset } from "../src/di/cli.js";
 import { createProvider } from "../src/di/provider.js";
 import { createWorkspaceTools } from "../src/di/workspace.js";
-import { createProjectTools } from "../src/di/project-tools.js";
+import { createProjectTools, createDelegateTool } from "../src/di/project-tools.js";
 
 async function fixture(run) {
   const root = mkdtempSync(join(tmpdir(), "niral-di-cli-"));
@@ -179,6 +179,45 @@ export function registerDiCliTests(test) {
       assert.equal((await provider.complete({ messages: [] })).content, "Done");
       assert.equal(requests, 1);
     }
+  });
+
+  test("CLI diagnostics and delegation work without Studio", async () => {
+    await fixture(async ({ root, env }) => {
+      const cliPath = fileURLToPath(new URL("../bin/niral.js", import.meta.url));
+      mkdirSync(join(root, "routes"), { recursive: true });
+      writeFileSync(join(root, "routes", "broken.niral"), "<div><h1>never closed</h1>");
+      writeFileSync(join(root, "routes", "fine.niral"), "<script>let a = $state(1)</script><h1>{a}</h1>");
+      const project = createProjectTools({ root, cliPath });
+
+      // Diagnostics run in-process, so they work without a project TypeScript install.
+      const diagnostics = project.find((tool) => tool.name === "get_diagnostics");
+      const report = await diagnostics.execute({ paths: ["routes/broken.niral", "routes/fine.niral"] }, {});
+      const byPath = Object.fromEntries(report.files.map((file) => [file.path, file.diagnostics]));
+      assert.equal(byPath["routes/fine.niral"].length, 0);
+      assert.equal(byPath["routes/broken.niral"][0].code, "NIRAL024");
+      assert.equal(byPath["routes/broken.niral"][0].line, 1);
+
+      // Paths cannot escape the project.
+      assert.deepEqual((await diagnostics.execute({ paths: ["../outside.niral"] }, {})).files, []);
+      assert.equal(diagnostics.validate({ paths: ["notes.md"] }), false, "only .niral and .nrs are analysed");
+
+      // A missing dev server is reported, never invented.
+      const runtime = project.find((tool) => tool.name === "get_runtime_errors");
+      const traces = await runtime.execute({ port: 59997 }, {});
+      assert.equal(traces.available, false);
+      assert.match(traces.message, /niral dev/);
+
+      // Delegation hands the helper read-only tools and nothing else.
+      let delegatedTools = null;
+      const delegate = createDelegateTool({
+        provider: {}, readTools: project.filter((tool) => tool.name !== "run_tests"), system: "",
+        runAgent: async ({ tools }) => { delegatedTools = tools.map((tool) => tool.name); return { messages: [{ role: "assistant", content: "Found it in routes/fine.niral line 1." }] }; },
+      });
+      const answer = await delegate.execute({ task: "Describe how the homepage renders its heading." }, {});
+      assert.match(answer.answer, /routes\/fine\.niral/);
+      assert.deepEqual(delegatedTools.filter((name) => ["write_file", "patch_file", "run_tests"].includes(name)), []);
+      assert.equal(delegate.validate({ task: "too short" }), false);
+    });
   });
 
   test("the CLI offers the same project tools as Studio, read-only where it should", async () => {

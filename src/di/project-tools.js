@@ -1,4 +1,6 @@
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { resolve, sep } from "node:path";
 
 /**
  * Project-aware DI tools that need no host services: they shell out to the
@@ -52,6 +54,43 @@ function parseTests(text) {
 }
 
 /**
+ * Delegate one research question to a bounded helper agent with READ-ONLY
+ * tools. It explores on its own so the caller does not spend its turns, and it
+ * cannot change the project even if the model asks it to.
+ */
+export function createDelegateTool({ provider, runAgent, readTools, system, state = {}, maxDelegations = 4 }) {
+  return {
+    name: "delegate",
+    description: "Hand one self-contained research or review question to a helper that explores the project on its own and reports back. Use it when answering would take many reads — tracing how a feature works, reviewing files for a problem, or surveying conventions. The helper is read-only: it cannot change files or run commands, and it does not see this conversation, so state the question completely.",
+    parameters: {
+      type: "object", additionalProperties: false, required: ["task"],
+      properties: { task: { type: "string", minLength: 20, maxLength: 2000, description: "The complete question, including any context the helper needs. It starts with no knowledge of this conversation." } },
+    },
+    validationIssue(args) {
+      if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length !== 1) return "fields";
+      if (typeof args.task !== "string" || args.task.trim().length < 20 || args.task.length > 2000) return "fields";
+      return null;
+    },
+    validate(args) { return this.validationIssue(args) === null; },
+    async execute({ task }, { signal } = {}) {
+      signal?.throwIfAborted();
+      state.delegations = (state.delegations || 0) + 1;
+      if (state.delegations > maxDelegations) return { error: "Delegation limit reached for this run. Answer with what you already know." };
+      try {
+        const result = await runAgent({
+          provider, prompt: task, tools: readTools, authorize: () => !signal?.aborted,
+          system, maxTurns: 8, maxToolCalls: 24, timeoutMs: 120000, signal, maxProviderRetries: 1,
+        });
+        const answer = String(result.messages.findLast(message => message.role === "assistant")?.content ?? "").slice(0, 8000);
+        return answer ? { task, answer } : { task, error: "The helper returned no findings." };
+      } catch (failure) {
+        return { task, error: `Delegation failed: ${String(failure.message ?? "").slice(0, 200)}` };
+      }
+    },
+  };
+}
+
+/**
  * Tools that work in any project directory.
  * `cliPath` is the framework's bin/niral.js; omit to skip the tools that need it.
  */
@@ -83,6 +122,91 @@ export function createProjectTools({ root, cliPath, readOnly = false }) {
         ok: result.code === 0,
         failures: lines.filter(line => /^(?:fail|✗|✖)/i.test(line)).slice(0, 25),
         warnings: lines.filter(line => /^(?:warn|⚠)/i.test(line)).slice(0, 25),
+      };
+    },
+  });
+
+  // Diagnostics and runtime errors come from the framework's own commands, so
+  // a host without a running language server still gets them.
+  tools.push({
+    name: "get_diagnostics",
+    description: "Report errors and warnings for up to eight .niral or .nrs files, including problems a plain compile does not surface. Run this after editing and fix what it reports.",
+    parameters: {
+      type: "object", additionalProperties: false, required: ["paths"],
+      properties: { paths: { type: "array", minItems: 1, maxItems: 8, items: { type: "string", minLength: 1, maxLength: 1024 }, description: "Project-relative .niral or .nrs paths." } },
+    },
+    validationIssue(args) {
+      if (!args || typeof args !== "object" || Array.isArray(args) || Object.keys(args).length !== 1) return "fields";
+      if (!Array.isArray(args.paths) || !args.paths.length || args.paths.length > 8) return "fields";
+      if (args.paths.some(path => typeof path !== "string" || !path || path.length > 1024)) return "fields";
+      if (args.paths.some(path => !/\.(?:niral|nrs)$/.test(path))) return "file_type";
+      return null;
+    },
+    validate(args) { return this.validationIssue(args) === null; },
+    async execute({ paths }, { signal } = {}) {
+      signal?.throwIfAborted();
+      // The analyser runs in-process and needs no project TypeScript install,
+      // so diagnostics work in any project.
+      const { validate: analyse } = await import("../lsp/analysis.js");
+      const severities = { 1: "error", 2: "warning", 3: "information", 4: "hint" };
+      const files = [];
+      const skipped = [];
+      for (const path of [...new Set(paths)]) {
+        const target = resolve(root, path);
+        if (!target.startsWith(resolve(root) + sep)) { skipped.push({ path, message: "Outside the project." }); continue; }
+        let content;
+        try { content = readFileSync(target, "utf8"); }
+        catch (failure) { skipped.push({ path, message: String(failure.code === "ENOENT" ? "File not found." : failure.message).slice(0, 120) }); continue; }
+        let found = [];
+        try { found = analyse(content, path) || []; }
+        catch (failure) { skipped.push({ path, message: String(failure.message ?? "").slice(0, 120) }); continue; }
+        files.push({
+          path,
+          diagnostics: found.slice(0, 40).map(item => ({
+            severity: severities[item.severity] || "error",
+            code: item.code ?? null,
+            message: String(item.message ?? "").split("\n")[0].slice(0, 300),
+            line: (item.range?.start?.line ?? 0) + 1,
+            column: (item.range?.start?.character ?? 0) + 1,
+          })),
+        });
+      }
+      return { files, skipped };
+    },
+  });
+
+  tools.push({
+    name: "get_runtime_errors",
+    description: "Report recent failing requests from a running development server: route, status, and which loader or RPC failed. Use this to debug a page that is broken at runtime rather than guessing. The project must be running with `niral dev`.",
+    parameters: { type: "object", additionalProperties: false, required: [], properties: { port: { type: "integer", minimum: 1, maximum: 65535, description: "The dev server's port; 5199 by default." } } },
+    validationIssue(args) {
+      if (!args || typeof args !== "object" || Array.isArray(args)) return "fields";
+      if (Object.keys(args).some(key => key !== "port")) return "fields";
+      if (args.port !== undefined && (!Number.isSafeInteger(args.port) || args.port < 1 || args.port > 65535)) return "fields";
+      return null;
+    },
+    validate(args) { return this.validationIssue(args) === null; },
+    async execute({ port = 5199 }, { signal } = {}) {
+      signal?.throwIfAborted();
+      let data;
+      try {
+        const response = await fetch(`http://127.0.0.1:${port}/@niral/devtools`, {
+          headers: { "x-niral-devtools": "1" }, redirect: "error", signal: AbortSignal.timeout(5000),
+        });
+        if (!response.ok) return { available: false, message: `The dev server on port ${port} did not return traces.` };
+        data = await response.json();
+      } catch {
+        return { available: false, message: `No dev server is reachable on port ${port}. Ask the user to run \`niral dev\`.` };
+      }
+      const traces = (data.traces || []).filter(trace => trace.failure || trace.status >= 400);
+      return {
+        available: true, failing: traces.length,
+        traces: traces.slice(-12).map(trace => ({
+          route: trace.route, method: trace.method, status: trace.status, kind: trace.kind,
+          failure: trace.failure, fn: trace.fn, durationMs: trace.duration,
+          failedModules: (trace.loads || []).filter(load => load.failed).map(load => load.module),
+        })),
+        ...(traces.length ? {} : { message: "No failing requests recorded. Load the page, then check again." }),
       };
     },
   });
