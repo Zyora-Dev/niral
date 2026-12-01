@@ -5,7 +5,7 @@
   "author": "ZyoraLabs",
   "license": "Apache-2.0",
   "repository": { "type": "git", "url": "git+https://github.com/Zyora-Dev/niralscript.git" },
-  "files": ["*.js", "LICENSE", "README.md"],
+  "files": ["*.js", "test", "LICENSE", "README.md"],
   "type": "module",
   "exports": {
     ".": "./parser.js",
@@ -13,6 +13,9 @@
     "./compile": "./compile.js"
   },
   "bin": { "nrs": "./cli.js" },
+  "scripts": {
+    "test": "node --test test/"
+  },
   "engines": { "node": ">=22" },
   "dependencies": {}
 }
