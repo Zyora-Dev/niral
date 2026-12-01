@@ -71,12 +71,13 @@ export function errorPayload(e) {
 }
 
 /** Compile a .niral file for the dev server, wrapping the export for HMR. */
-export function compileForDev(source, urlPath, editor = null, root) {
+export function compileForDev(source, urlPath, editor = null, root, devLocations = false) {
   const { code, ast } = compileClient(source, {
     filename: urlPath,
     root,
     sourceFile: root ? join(root, urlPath) : undefined,
     runtime: RUNTIME_PATH,
+    devLocations,
   });
   // Wrap the default export so every live instance registers with the HMR client.
   const marker = "export default function Component(__target, __props = {}) {";
@@ -463,9 +464,17 @@ window.__NIRAL_HMR__.error(${jsonInScript(errorPayload(e))});
 
     if (urlPath === "/@niral/devtools") {
       if (!localDevtoolsRequest(req) || req.headers["x-niral-devtools"] !== "1") return sendJson(res, 403, { error: "local same-origin access required" });
+      if (req.method === "POST") {
+        let input = "";
+        for await (const chunk of req) { input += chunk; if (input.length > 1024) return sendJson(res, 413, { error: "Request too large" }); }
+        try { devtools.configure(JSON.parse(input)); }
+        catch { return sendJson(res, 400, { error: "Choose capture, inspect or clear" }); }
+        return sendJson(res, 200, { capture: devtools.capturing(), inspect: devtools.inspecting() });
+      }
       if (req.method !== "GET") return sendJson(res, 405, { error: "GET required" });
-      return sendJson(res, 200, { traces: devtools.snapshot() });
+      return sendJson(res, 200, { traces: devtools.snapshot(), capture: devtools.capturing(), inspect: devtools.inspecting() });
     }
+    if (urlPath === "/@niral/studio.js") return send(res, 200, MIME[".js"], readFileSync(join(FRAMEWORK_DIR, "dev", "studio-client.js")));
     if (urlPath === "/@niral/devtools.js") {
       if (!localDevtoolsRequest(req)) return send(res, 403, "text/plain", "local same-origin access required");
       return send(res, 200, MIME[".js"], readFileSync(join(FRAMEWORK_DIR, "dev", "devtools-client.js")));
@@ -594,7 +603,7 @@ window.__NIRAL_HMR__.error(${jsonInScript(errorPayload(e))});
         return sendJson(res, 400, { ok: false, error: "too many arguments" });
       }
       const name = serverInfoFor(abs)?.exports.includes(fn) ? fn : "(unavailable)";
-      const out = await devtools.rpc(abs, name, () => executeRpc(abs, fn, args, req.headers.cookie, sessionSecret, pool));
+      const out = await devtools.rpc(abs, name, () => executeRpc(abs, fn, args, req.headers.cookie, sessionSecret, pool), args);
       if (out.stream) return streamRpc(res, out); // async generator → NDJSON chunks
       const headers = { "content-type": "application/json", "cache-control": "no-store" };
       if (out.setCookie) headers["set-cookie"] = out.setCookie;
@@ -664,7 +673,7 @@ window.__NIRAL_HMR__.error(${jsonInScript(errorPayload(e))});
       const source = readFileSync(file, "utf8");
       try {
         const editor = localDevtoolsRequest(req) ? `vscode://file${pathToFileURL(file).pathname}` : null;
-        return send(res, 200, "text/javascript; charset=utf-8", compileForDev(source, urlPath, editor, dir));
+        return send(res, 200, "text/javascript; charset=utf-8", compileForDev(source, urlPath, editor, dir, devtools.inspecting()));
       } catch (e) {
         if (e instanceof NiralError) return send(res, 200, "text/javascript; charset=utf-8", errorModule(errorPayload(e)));
         throw e;

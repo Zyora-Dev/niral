@@ -114,6 +114,7 @@ export function compileClient(source, options = {}) {
   const tracked = new Set([...signals, ...props]);
 
   const ctx = { signals: tracked, writable: new Set([...writable, ...(niralScript ? [] : props)]), readonlyInputs: niralScript ? props : new Set(), locals: new Set(), counter: 0, lines: [], scope: componentScope(ast) };
+  if (options.devLocations && filename.endsWith(".niral")) ctx.location = { source, filename };
   const roots = genNodes(ast.template, ctx);
 
   const { imports, rest: scriptRest } = niralScript
@@ -325,6 +326,11 @@ function genElement(node, ctx) {
   ctx.lines.push(ns
     ? `const ${v} = __n.elNS(${JSON.stringify(ns)}, ${JSON.stringify(node.tag)});`
     : `const ${v} = __n.el(${JSON.stringify(node.tag)});`);
+  if (ctx.location && Number.isInteger(node.start)) {
+    const prefix = ctx.location.source.slice(0, node.start);
+    const location = { path: ctx.location.filename.replace(/^\//, ""), line: prefix.split("\n").length, column: prefix.length - prefix.lastIndexOf("\n") };
+    ctx.lines.push(`globalThis.__NIRAL_STUDIO__?.mark(${v}, ${JSON.stringify(location)});`);
+  }
 
   let hasClass = false;
   for (const attr of node.attrs) {
@@ -558,8 +564,10 @@ function childBuilder(children, ctx, extraLocals, params = "", extraSignals = []
     counter: ctx.counter,
     lines: [],
     scope: ctx.scope,
-    // Blocks nested in <svg>/<math> keep creating namespaced elements.
+    // Blocks nested in <svg>/<math> keep creating namespaced elements, and
+    // keep emitting dev source marks.
     namespace: ctx.namespace ?? null,
+    location: ctx.location,
     readonlyInputs: ctx.readonlyInputs,
   };
   const vars = genNodes(children, child);

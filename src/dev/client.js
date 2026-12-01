@@ -10,6 +10,9 @@
  */
 
 import { createErrorTracker } from "/@niral/devtools-errors.js";
+import { installStudioBridge } from "/@niral/studio.js";
+
+installStudioBridge(window);
 
 const RUNTIME = "/@niral/runtime/index.js";
 

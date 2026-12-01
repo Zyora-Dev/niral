@@ -50,10 +50,62 @@ test("dev source locations map only unambiguous client lines and do not ship ser
   assert.equal(metadata.lines[generated], 4);
   assert.ok(!Object.values(metadata.lines).includes(6), "transformed lines are not guessed");
   assert.doesNotMatch(code, /server-secret/);
+  assert.doesNotMatch(code, /__NIRAL_STUDIO__/, "element marking stays off unless Studio asks for it");
+  assert.match(compileForDev(source, "/routes/index.niral", null, undefined, true), /__NIRAL_STUDIO__\?\.mark\([^\n]+"path":"routes\/index.niral","line":8,"column":1/);
+  assert.doesNotMatch(compileClient(source).code, /__NIRAL_STUDIO__/);
   assert.doesNotMatch(compileClient(source).code, /errors\?\.register|vscode:\/\/file/);
   const duplicated = compileForDev('<script>\nfunction first() {\n  throw new Error("repeat");\n}\nfunction second() {\n  throw new Error("repeat");\n}\n</script><h1>Test</h1>', "/routes/index.niral");
   const repeatedMetadata = JSON.parse(duplicated.match(/\.register\("\/routes\/index\.niral", (\{[^\n]+\})\);/)[1]);
   assert.ok(!Object.values(repeatedMetadata.lines).includes(3) && !Object.values(repeatedMetadata.lines).includes(6));
+});
+
+test("payload capture is opt-in, redacted, bounded and cleared when disabled", async () => {
+  const tools = createDevtools("/app");
+  tools.configure({ capture: true });
+  const res = response();
+  await tools.run(request(), res, async () => {
+    await tools.rpc("/app/routes/index.niral", "echo", async () => ({ status: 200, body: { password: "never-store", message: "visible", large: "x".repeat(10000) } }), [{ token: "never-store", count: 2 }]);
+    res.emit("finish");
+  });
+  assert.equal(tools.snapshot()[0].input[0].token, "[redacted]");
+  assert.equal(tools.snapshot()[0].response.message, "visible");
+  assert.doesNotMatch(JSON.stringify(tools.snapshot()), /never-store/);
+  assert.ok(JSON.stringify(tools.snapshot()).length < 6000);
+  tools.configure({ capture: false });
+  assert.deepEqual(tools.snapshot(), []);
+});
+
+test("element marking is opt-in, independent of capture, and keeps dev builds clean", async () => {
+  const tools = createDevtools("/app");
+  assert.equal(tools.inspecting(), false);
+
+  // Marking is off by default, so compiled dev modules carry no mark() calls.
+  const source = "<div><span>{title}</span></div>";
+  const compiled = () => compileForDev(source, "routes/index.niral", null, "/app", tools.inspecting());
+  assert.doesNotMatch(compiled(), /__NIRAL_STUDIO__\?\.mark/);
+
+  tools.configure({ inspect: true });
+  assert.equal(tools.inspecting(), true);
+  const marked = compiled();
+  assert.match(marked, /__NIRAL_STUDIO__\?\.mark/);
+  assert.match(marked, /"path":"routes\/index\.niral"/);
+
+  // Toggling inspection must not disturb captured traces.
+  tools.configure({ capture: true });
+  const res = response();
+  await tools.run(request(), res, async () => {
+    await tools.rpc("/app/routes/index.niral", "echo", async () => ({ status: 200, body: { message: "kept" } }), []);
+    res.emit("finish");
+  });
+  assert.equal(tools.snapshot().length, 1);
+  tools.configure({ inspect: false });
+  assert.equal(tools.inspecting(), false);
+  assert.equal(tools.capturing(), true);
+  assert.equal(tools.snapshot().length, 1, "toggling inspect must not clear traces");
+  assert.doesNotMatch(compiled(), /__NIRAL_STUDIO__\?\.mark/);
+
+  // An unrelated body is still rejected.
+  assert.throws(() => tools.configure({ nonsense: true }));
 });
 
 test("browser error groups redact values and RPC observers preserve concurrent and streamed failures", async () => {
@@ -233,7 +285,9 @@ export async function* stream() { yield "private-chunk"; throw new Error("privat
       });
       assert.equal(status, 403, JSON.stringify(invalid));
     }
-    assert.equal((await fetch(base + "/@niral/devtools", { method: "POST", headers })).status, 405);
+    assert.equal((await fetch(base + "/@niral/devtools", { method: "POST", headers })).status, 400);
+    assert.equal((await fetch(base + "/@niral/devtools", { method: "POST", headers, body: JSON.stringify({ capture: true }) })).status, 200);
+    assert.equal((await (await fetch(base + "/@niral/devtools", { headers })).json()).capture, true);
   } finally {
     dev.close();
     dev.server.closeAllConnections();
