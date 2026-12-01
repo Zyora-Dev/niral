@@ -1,0 +1,44 @@
+.ide-terminal-panel { --terminal-border: #3b3b3f; display: flex; flex-direction: column; flex: 0 0 auto; height: var(--ide-output-height); max-height: 60%; min-width: 0; min-height: 100px; background: #1e1e1e; color: #e4e4e7; overflow: hidden; }
+.ide-terminal-panel[hidden], .ide-terminals[hidden], .ide-terminal-output[hidden], .ide-terminal-surface[hidden] { display: none !important; }
+.ide-terminal-panel[data-maximized="true"] { flex: 1; height: auto; max-height: none; }
+.niral-ide[data-panel-maximized="true"][data-logs="true"] .ide-editor-header,
+.niral-ide[data-panel-maximized="true"][data-logs="true"] .ide-file-breadcrumb,
+.niral-ide[data-panel-maximized="true"][data-logs="true"] .ide-editor-area { display: none; }
+.ide-terminal-toolbar { min-height: 34px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0 8px; padding: 0 8px 0 16px; border-bottom: 1px solid var(--terminal-border); flex-shrink: 0; }
+.ide-panel-views { display: flex; align-self: stretch; gap: 18px; }
+.ide-panel-views button { display: flex; align-items: center; min-height: 34px; padding: 0; border: 0; border-bottom: 2px solid transparent; border-radius: 0; background: transparent; color: #a1a1aa; font-size: 11px; font-weight: 500; text-transform: uppercase; letter-spacing: 0; }
+.ide-panel-views button[aria-selected="true"] { color: #e4e4e7; border-bottom-color: #f2b544; }
+.ide-panel-views button:hover { color: #e4e4e7; background: transparent; }
+.ide-terminal-tools { display: flex; align-items: center; flex-shrink: 0; margin-left: auto; gap: 1px; }
+.ide-terminal-tabs { display: flex; flex-shrink: 0; min-height: 30px; overflow: auto hidden; scrollbar-width: thin; border-bottom: 1px solid var(--terminal-border); background: #252525; }
+.ide-terminal-tab { display: flex; flex-shrink: 0; align-items: center; max-width: 240px; min-width: 92px; border-right: 1px solid var(--terminal-border); }
+.ide-terminal-tab[data-active="true"] { background: #1e1e1e; box-shadow: inset 0 -1px #f2b544; }
+.ide-terminal-tab > button[role="tab"] { display: flex; align-items: center; justify-content: flex-start; gap: 7px; min-width: 0; min-height: 30px; height: 30px; padding: 0 8px 0 12px; border: 0; border-radius: 0; background: transparent; color: #a1a1aa; font-size: 12px; font-weight: 400; }
+.ide-terminal-tab[data-active="true"] > button[role="tab"] { color: #e4e4e7; }
+.ide-terminal-tab > button[role="tab"]:hover { background: #303030; }
+.ide-terminal-tab > button[role="tab"] span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ide-terminal-tab svg { flex-shrink: 0; }
+.ide-terminal-dot { width: 5px; height: 5px; border-radius: 50%; flex-shrink: 0; background: #9b9b9b; }
+.ide-terminal-dot[data-running="true"] { background: #37885b; }
+.ide-terminals { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
+.ide-terminal-content { position: relative; flex: 1; min-width: 0; min-height: 0; }
+.ide-terminal-surface { position: absolute; inset: 0; overflow: hidden; }
+.ide-terminal-host { position: absolute; inset: 8px 8px 4px 16px; }
+.studio-terminal-screen { height: 100%; width: 100%; overflow: hidden; }
+.studio-terminal-screen .xterm { height: 100%; }
+.studio-terminal-screen .xterm:focus { outline: none; }
+.ide-terminal-connection { position: absolute; right: 12px; bottom: 4px; max-width: calc(100% - 24px); padding: 2px 6px; border: 1px solid #3b3b3f; background: #252525; color: #a1a1aa; font-size: 11px; overflow-wrap: anywhere; }
+.ide-terminal-empty { height: 100%; display: grid; place-items: center; }
+.ide-terminal-error { display: flex; align-items: center; gap: 6px; padding: 3px 8px 3px 16px; background: #3c3220; color: #f2cd82; font-size: 12px; flex-shrink: 0; max-height: 70px; overflow: auto; }
+.ide-terminal-error > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ide-terminal-rename { display: flex; align-items: center; width: 238px; padding-left: 5px; }
+.ide-terminal-rename input { width: 100%; min-width: 0; height: 24px; min-height: 0; padding: 2px 6px; border: 1px solid #626268; border-radius: 2px; font-size: 12px; }
+.ide-terminal-output { display: flex; flex: 1; min-height: 0; }
+.ide-workbench .ide-terminal-output .detail-console { flex: 1; max-height: none; min-width: 0; border-top: 0; }
+.ide-workbench .ide-terminal-output .detail-output { flex: 1; height: auto; overflow: auto; }
+@media (max-width: 700px) {
+  .ide-terminal-toolbar { padding-left: 10px; gap: 0 5px; }
+  .ide-panel-views { gap: 12px; }
+  .ide-terminal-host { left: 10px; }
+  .ide-terminal-tab { max-width: 190px; }
+}

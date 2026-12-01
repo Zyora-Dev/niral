@@ -1,0 +1,64 @@
+{
+  "name": "niral-studio",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Optional local browser workspace for Niral projects",
+  "bin": {
+    "niral-studio": "./cli.js"
+  },
+  "scripts": {
+    "start": "node cli.js",
+    "postinstall": "node prepare-pty.js",
+    "build:ui": "node build-ui.js && tailwindcss -i client/styles.css -o public/new-project.css --minify",
+    "pretest": "npm run build:ui",
+    "prepack": "npm run build:ui",
+    "test": "node --test test/*.test.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "*.js",
+    "public",
+    "README.md"
+  ],
+  "dependencies": {
+    "@aws-sdk/client-bedrock": "^3.1169.0",
+    "@aws-sdk/client-bedrock-runtime": "^3.1169.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "cheerio": "^1.2.0",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "cn": "^0.5.2",
+    "ipaddr.js": "^2.5.0",
+    "lucide-react": "^1.72.0",
+    "lucide-static": "^0.468.0",
+    "monaco-editor": "^0.57.0",
+    "niral": "^0.1.7",
+    "node-pty": "^1.1.0",
+    "radix-ui": "^1.8.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-markdown": "^10.1.0",
+    "rehype-highlight": "^7.0.2",
+    "remark-gfm": "^4.0.1",
+    "tailwind-merge": "^3.7.0",
+    "vscode-jsonrpc": "^10.0.0"
+  },
+  "overrides": {
+    "monaco-editor": {
+      "dompurify": "^3.4.17"
+    }
+  },
+  "devDependencies": {
+    "@tailwindcss/cli": "^4.3.5",
+    "esbuild": "^0.28.2",
+    "jsdom": "^31.0.1",
+    "tailwindcss": "^4.3.5"
+  },
+  "allowScripts": {
+    "node-pty@1.1.0": true
+  }
+}

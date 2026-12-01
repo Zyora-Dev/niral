@@ -1,0 +1,118 @@
+<!doctype html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="style-nonce" content="__STUDIO_STYLE_NONCE__">
+  <title>Niral Studio</title>
+  <link rel="icon" href="/favicon.png" type="image/png">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/new-project.css">
+  <link rel="stylesheet" href="/ide.css">
+  <script src="/app.js" type="module"></script>
+</head>
+<body>
+  <main id="auth-view" class="auth-view" hidden>
+    <div class="auth-brand"><img src="/logo.png" alt="Niral" width="112" height="40"><span>STUDIO</span></div>
+    <section class="auth-form-section">
+      <div class="eyebrow">LOCAL WORKSPACE</div>
+      <h1 id="auth-title">Log in</h1>
+      <form id="auth-form">
+        <label>Username<input name="username" autocomplete="username" required maxlength="64" pattern="[a-zA-Z0-9_.\-]+" autofocus></label>
+        <label>Password<span class="password-field"><input name="password" type="password" autocomplete="current-password" required maxlength="256"><button type="button" id="toggle-password" class="icon-button" aria-label="Show password" title="Show password"><img src="/icons/eye.svg" alt=""></button></span></label>
+        <label id="confirm-label" hidden>Confirm password<input name="confirmation" type="password" autocomplete="new-password" maxlength="256"></label>
+        <p id="auth-error" class="error-text" role="alert" hidden></p>
+        <button type="submit" class="primary auth-submit"><span id="auth-submit-label">Log in</span><img src="/icons/arrow-right.svg" alt=""></button>
+      </form>
+    </section>
+    <div class="auth-footer"><span class="status-dot"></span> On this device <span class="muted">Niral Studio / 0.1</span></div>
+  </main>
+
+  <div id="workspace" class="workspace" hidden>
+    <aside class="sidebar">
+      <div class="brand"><img src="/logo.png" alt="Niral" width="92" height="34"><span>STUDIO</span></div>
+      <div class="workspace-label">WORKSPACE</div>
+      <nav class="workspace-nav" aria-label="Workspace">
+        <a href="/dashboard" data-page="/dashboard"><img src="/icons/layout-grid.svg" alt="">Dashboard<span id="project-count">0</span></a>
+        <a href="/settings" data-page="/settings"><img src="/icons/settings.svg" alt="">Settings</a>
+      </nav>
+      <div class="sidebar-bottom">
+        <div class="machine"><img src="/icons/monitor.svg" alt=""><div><strong>Local machine</strong><span id="platform-label"></span></div><span class="status-dot"></span></div>
+        <div class="account"><span id="avatar" class="avatar"></span><span id="username"></span><button id="logout" class="icon-button" aria-label="Log out" title="Log out"><img src="/icons/log-out.svg" alt=""></button></div>
+      </div>
+    </aside>
+    <main class="main-content">
+      <p id="connection-error" class="error-text" role="status" hidden></p>
+      <section id="dashboard-page" aria-labelledby="dashboard-title">
+      <header class="page-header"><h1 id="dashboard-title">Dashboard</h1><div class="header-actions"><button id="open-project"><img src="/icons/folder-open.svg" alt="">Open project</button><button id="new-project" class="primary"><img src="/icons/plus.svg" alt="">New project</button></div></header>
+      <section class="project-toolbar" aria-label="Project filters"><div class="project-summary"><strong id="total-label">0 projects</strong><span class="separator"></span><span class="status-dot"></span><span id="running-count">0 running</span></div><label class="search-field"><img src="/icons/search.svg" alt=""><input id="search" type="search" placeholder="Find a project" aria-label="Find a project"></label></section>
+      <div id="empty-state" class="empty-state" hidden><img src="/icons/folder-open.svg" alt="" width="44" height="44"><h2>No projects yet</h2><button id="empty-create" class="primary"><img src="/icons/plus.svg" alt="">Create project</button></div>
+      <p id="no-results" class="no-results" hidden>No matching projects.</p>
+      <section id="project-grid" class="project-grid" aria-label="Projects"></section>
+      </section>
+      <section id="new-project-page" aria-labelledby="new-project-title" hidden>
+        <nav class="project-breadcrumb" aria-label="Breadcrumb"><a href="/dashboard">Dashboard</a><img src="/icons/chevron-right.svg" alt=""><span aria-current="page">New project</span></nav>
+        <header class="page-header"><h1 id="new-project-title">New project</h1></header>
+        <div id="new-project-root"></div>
+      </section>
+      <section id="project-details-page" aria-label="Project details" hidden>
+        <div id="project-details-root"></div>
+      </section>
+      <section id="ide-page" aria-label="Niral IDE" hidden><div id="ide-root"></div></section>
+      <section id="settings-page" aria-labelledby="settings-title" hidden>
+        <header class="page-header"><h1 id="settings-title">Settings</h1></header>
+        <section class="settings-group" aria-labelledby="appearance-title">
+          <h2 id="appearance-title">Appearance</h2>
+          <label class="settings-toggle"><span>Compact project cards</span><input id="compact-projects" type="checkbox" role="switch"></label>
+        </section>
+        <section class="settings-group" aria-labelledby="account-title">
+          <h2 id="account-title">Account</h2>
+          <dl class="settings-details"><div><dt>Username</dt><dd id="settings-username"></dd></div><div><dt>Role</dt><dd>Administrator</dd></div></dl>
+        </section>
+        <section class="settings-group" aria-labelledby="local-title">
+          <h2 id="local-title">Local workspace</h2>
+          <dl class="settings-details"><div><dt>Operating system</dt><dd id="settings-platform"></dd></div><div><dt>Home directory</dt><dd id="settings-home" class="settings-path"></dd></div><div><dt>Studio address</dt><dd id="settings-address" class="settings-path"></dd></div></dl>
+        </section>
+      </section>
+      <footer class="workspace-footer"><span><span class="status-dot"></span><span id="connection-label">Connected locally</span></span><span id="studio-address"></span></footer>
+    </main>
+  </div>
+
+  <dialog id="project-dialog">
+    <form id="project-form">
+      <div class="dialog-header"><h2 id="project-dialog-title">Open project</h2><button type="button" class="icon-button" data-close="project-dialog" aria-label="Close" title="Close"><img src="/icons/x.svg" alt=""></button></div>
+      <div class="dialog-body">
+        <label>Project directory<span class="path-field"><input name="path" required spellcheck="false"><button type="button" id="browse-project" class="icon-button" aria-label="Browse directories" title="Browse directories"><img src="/icons/folder-open.svg" alt=""></button></span></label>
+        <p id="project-error" class="error-text" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer"><button type="button" data-close="project-dialog">Cancel</button><button id="project-submit" type="submit" class="primary">Open project</button></div>
+    </form>
+  </dialog>
+
+  <dialog id="directory-dialog" class="directory-dialog">
+    <div class="dialog-header"><h2>Choose directory</h2><button type="button" class="icon-button" data-close="directory-dialog" aria-label="Close directory picker" title="Close"><img src="/icons/x.svg" alt=""></button></div>
+    <form id="directory-form" class="directory-address"><button type="button" id="directory-up" class="icon-button" aria-label="Parent directory" title="Parent directory"><img src="/icons/arrow-up.svg" alt=""></button><input id="directory-path" aria-label="Directory path" spellcheck="false" required><button class="icon-button" type="submit" aria-label="Go to directory" title="Go to directory"><img src="/icons/arrow-right.svg" alt=""></button></form>
+    <p id="directory-error" class="error-text" role="alert" hidden></p>
+    <div id="directory-list" class="directory-list"></div>
+    <div class="dialog-footer"><button type="button" data-close="directory-dialog">Cancel</button><button id="select-directory" class="primary">Select directory</button></div>
+  </dialog>
+
+  <dialog id="logs-dialog" class="logs-dialog"><div class="dialog-header"><div><div class="eyebrow">PROCESS OUTPUT</div><h2 id="logs-title">Logs</h2></div><button class="icon-button" data-close="logs-dialog" aria-label="Close logs" title="Close"><img src="/icons/x.svg" alt=""></button></div><pre id="logs-output" tabindex="0"></pre></dialog>
+  <dialog id="remove-dialog"><div class="dialog-header"><h2>Remove project?</h2><button class="icon-button" data-close="remove-dialog" aria-label="Cancel removal" title="Close"><img src="/icons/x.svg" alt=""></button></div><div class="dialog-body"><p id="remove-name"></p><p class="muted">The process will stop. Project files stay on disk.</p></div><div class="dialog-footer"><button data-close="remove-dialog">Cancel</button><button id="confirm-remove" class="danger">Remove project</button></div></dialog>
+  <dialog id="delete-dialog" aria-labelledby="delete-title" aria-describedby="delete-warning delete-path">
+    <form id="delete-form">
+      <div class="dialog-header"><h2 id="delete-title">Delete project from disk?</h2><button type="button" class="icon-button" data-close="delete-dialog" aria-label="Cancel deletion" title="Close"><img src="/icons/x.svg" alt=""></button></div>
+      <div class="dialog-body">
+        <p id="delete-warning">This permanently deletes the folder and everything inside it, including code and local data. Files are not moved to Trash. The managed server will stop.</p>
+        <p id="delete-path" class="muted"></p>
+        <label><span>Type <strong id="delete-name"></strong> to confirm</span><input id="delete-confirmation" name="confirmation" required autocomplete="off" spellcheck="false" autocapitalize="off" aria-describedby="delete-path"></label>
+        <p id="delete-error" class="error-text" role="alert" hidden></p>
+      </div>
+      <div class="dialog-footer"><button type="button" data-close="delete-dialog">Cancel</button><button id="confirm-delete" type="submit" class="danger" disabled>Delete permanently</button></div>
+    </form>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <p id="loading" class="initial-loading">Opening workspace...</p>
+</body>
+</html>
