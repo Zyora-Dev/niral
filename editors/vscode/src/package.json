@@ -3,7 +3,7 @@
   "displayName": "Niral",
   "description": "Language support for Niral and NiralScript: highlighting, diagnostics, completions, hover, snippets and .nrs definitions.",
   "icon": "icon.png",
-  "version": "0.4.4",
+  "version": "0.4.6",
   "publisher": "zyoralabs",
   "license": "MIT",
   "homepage": "https://niral.site/di",
@@ -257,6 +257,6 @@
     }
   },
   "dependencies": {
-    "niral-di": "^0.1.6"
+    "niral-di": "^0.1.7"
   }
 }

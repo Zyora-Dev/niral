@@ -370,7 +370,7 @@ export function registerDiTests(test) {
     const denied = await runAgent({ provider: mockProvider("anthropic").provider, prompt: "inspect", tools });
     assert.equal(executed, 0);
     assert.equal(denied.messages[2].isError, true);
-    assert.match(denied.messages[2].content, /denied/);
+    assert.match(denied.messages[2].content, /declined this call/);
     const failed = await runAgent({ provider: mockProvider("anthropic").provider, prompt: "inspect", tools, authorize: () => true });
     assert.equal(executed, 1);
     assert.equal(failed.messages[2].isError, true);

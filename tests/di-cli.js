@@ -453,7 +453,7 @@ export function registerDiCliTests(test) {
           const body = JSON.parse(options.body);
           requests++;
           if (body.input.length === 1) return Response.json({ status: "completed", output: [{ type: "function_call", call_id: "write-1", name: "write_file", arguments: JSON.stringify({ path: "index.niral", content: "<h1>DI</h1>", expectedHash: null }) }] });
-          assert.ok(body.input.at(-1).output.includes(approved === "y" ? "written" : "denied"));
+          assert.ok(body.input.at(-1).output.includes(approved === "y" ? "written" : "declined"));
           return Response.json({ status: "completed", output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "Done" }] }] });
         },
       });

@@ -226,3 +226,33 @@ export function registerDiServerTests(test) {
     }
   });
 }
+
+/** A refusal and a crash must stay distinguishable to the host. */
+export function registerDiRefusalTests(test) {
+  test("agent: a declined call is reported as refused, a broken tool as failed", async () => {
+    const { runAgent } = await import("../src/di/agent.js");
+    const ok = { name: "write_file", description: "x", parameters: { type: "object", properties: {}, additionalProperties: false },
+      validate: () => true, execute: async () => ({ ok: true }) };
+    const broken = { name: "bad_tool", description: "x", parameters: { type: "object", properties: {}, additionalProperties: false },
+      validate: () => true, execute: async () => { throw new Error("boom"); } };
+    let turn = 0;
+    const provider = { async complete() {
+      turn += 1;
+      if (turn === 1) return { role: "assistant", content: "", toolCalls: [{ id: "1", name: "write_file", arguments: {} }] };
+      if (turn === 2) return { role: "assistant", content: "", toolCalls: [{ id: "2", name: "bad_tool", arguments: {} }] };
+      return { role: "assistant", content: "done", toolCalls: [] };
+    } };
+    const ends = [];
+    const result = await runAgent({ provider, prompt: "x", tools: [ok, broken],
+      authorize: async (call) => call.name !== "write_file",
+      onEvent: (event) => { if (event.type === "tool-end") ends.push(event); } });
+
+    assert.equal(ends.length, 2);
+    assert.deepEqual({ isError: ends[0].isError, refused: ends[0].refused }, { isError: true, refused: true });
+    assert.deepEqual({ isError: ends[1].isError, refused: ends[1].refused }, { isError: true, refused: false });
+    // The model is told a refusal is a decision, so it does not apologise.
+    const declined = result.messages.find((m) => m.role === "tool" && m.callId === "1");
+    assert.match(declined.content, /declined this call/);
+    assert.match(declined.content, /not a failure/);
+  });
+}

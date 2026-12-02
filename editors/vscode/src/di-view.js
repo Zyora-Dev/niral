@@ -424,6 +424,8 @@ class DIViewProvider {
   .tool .mark { width: 11px; flex: none; text-align: center; opacity: .9; }
   .tool[data-status="done"] .mark { color: var(--vscode-charts-green, var(--vscode-descriptionForeground)); }
   .tool[data-status="failed"] { color: var(--vscode-errorForeground); }
+  /* Muted, not red: the call was declined, which is the system working. */
+  .tool[data-status="refused"] { color: var(--vscode-descriptionForeground); opacity: .75; }
   .tool code {
     margin-left: 2px; font-family: var(--vscode-editor-font-family);
     font-size: 11px; opacity: .8; overflow-wrap: anywhere;
@@ -1149,7 +1151,11 @@ window.addEventListener("message", event => {
     row.textContent = "";
     const mark = document.createElement("span");
     mark.className = "mark";
-    mark.textContent = message.status === "running" ? "·" : message.status === "failed" ? "✗" : "✓";
+    // A refusal is neither a tick nor a cross: nothing went wrong and nothing
+    // was done. A dash says that without raising an alarm.
+    mark.textContent = message.status === "running" ? "·"
+      : message.status === "failed" ? "✗"
+        : message.status === "refused" ? "–" : "✓";
     const name = document.createElement("span");
     name.textContent = LABELS[message.name] || message.name;
     row.append(mark, name);

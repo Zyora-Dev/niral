@@ -177,9 +177,13 @@ export async function runAgent({
         runSignal.throwIfAborted();
         let content;
         let isError = false;
+        // A refusal is a decision, not a fault. Hosts render a failure as an
+        // alarm, and a guardrail doing its job should not look like a crash.
+        let refused = false;
         if (approved !== true) {
-          content = "Tool execution denied by the host.";
+          content = "The user declined this call. Nothing was run and nothing changed. This is their decision, not a failure: say what you wanted to do and why, and continue with what you can do without it. Do not apologise and do not retry the same call.";
           isError = true;
+          refused = true;
         } else {
           try {
             const output = await bounded(() => tool.execute(structuredClone(call.arguments), { signal: runSignal }), runSignal);
@@ -194,7 +198,7 @@ export async function runAgent({
         if (Buffer.byteLength(content) > maxToolResultBytes) throw new Error("DI: tool result exceeded the byte limit");
         toolCalls++;
         slot.push({ role: "tool", callId: call.id, content, isError });
-        onEvent?.({ type: "tool-end", ...activity, isError });
+        onEvent?.({ type: "tool-end", ...activity, isError, refused });
       };
       const slots = pending.map(() => []);
       let group = [];

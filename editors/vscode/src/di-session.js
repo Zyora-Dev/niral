@@ -348,7 +348,9 @@ class DISession {
         onEvent: event => {
           if (event.type === "text-delta") { text += event.text; this.emit({ type: "delta", text: event.text }); }
           else if (event.type === "tool-start") this.emit({ type: "tool", id: event.id, name: event.name, detail: this.detail(event), status: "running" });
-          else if (event.type === "tool-end") this.emit({ type: "tool", id: event.id, name: event.name, detail: this.detail(event), status: event.isError ? "failed" : "done" });
+          // A refused call is reported as refused, not as a failure: the
+          // guardrail worked, and showing it in red reads as a crash.
+          else if (event.type === "tool-end") this.emit({ type: "tool", id: event.id, name: event.name, detail: this.detail(event), status: event.refused ? "refused" : event.isError ? "failed" : "done" });
           else if (event.type === "retry") this.emit({ type: "retry", attempt: event.attempt });
         },
       });
