@@ -8,7 +8,7 @@ export const GROUPS = [
   { name: "Frameworks", slugs: ["use-in-react", "use-in-vite", "use-in-nextjs"] },
   { name: "Server", slugs: ["server", "api-routes", "database", "auth", "validation", "realtime"] },
   { name: "Capabilities", slugs: ["ai", "jobs", "utilities", "images"] },
-  { name: "Ship", slugs: ["deployment", "zhost", "scaling", "security", "cli", "benchmarks"] },
+  { name: "Ship", slugs: ["deployment", "zhost", "scaling", "security", "cli", "studio", "benchmarks"] },
 ];
 
 export const PAGES = {
@@ -2342,6 +2342,111 @@ codebase.
 `,
   },
 
+  studio: {
+    title: "Niral Studio",
+    seoTitle: "Niral Studio Local Browser Workspace | Niral Docs",
+    description: "Run Niral Studio locally to manage projects, edit in a browser IDE with terminals and Git, preview a running app, and work with DI built in.",
+    body: `
+Niral Studio is an optional local workspace for Niral projects: a dashboard that
+runs them, a browser IDE, and [DI](/di) built in. It binds to \`127.0.0.1\`,
+requires no account and sends no telemetry.
+
+Studio is a development milestone distributed through the repository, not a
+published npm package. Node.js 22 or newer is required.
+
+## Run it
+
+\`\`\`sh
+git clone https://github.com/Zyora-Dev/niral.git
+cd niral
+npm --prefix studio install
+npm --prefix studio run postinstall
+npm --prefix studio run build:ui
+node studio/cli.js
+\`\`\`
+
+Studio opens your browser on \`127.0.0.1:5188\` and prints the URL. The first
+launch includes a one-time setup token in the URL fragment: keep that link
+private, create an administrator with a password of at least 12 characters, then
+use the dashboard. Later launches show the login page.
+
+For a local command, install it globally after the steps above:
+
+\`\`\`sh
+npm install --global ./studio
+niral-studio --port 5200 --no-open
+niral-studio --data-dir /absolute/private/directory
+\`\`\`
+
+Starting again with the same data directory opens the existing instance. Ctrl+C
+stops Studio, its shells, and the projects it started.
+
+## What is inside
+
+**Dashboard.** Create a project or open an existing folder containing
+\`routes/\`. Run, stop and restart it on a remembered port, with live logs.
+Projects left running resume when Studio next opens.
+
+**Browser IDE.** Monaco with the Niral language server: completion, hover,
+diagnostics and go-to-definition for \`.niral\` and \`.nrs\`. Quick Open,
+command palette, workspace search, local file history and native PTY terminals.
+
+**Source control.** Stage, unstage, discard, commit and switch branches, with a
+diff view for the working tree and the index.
+
+**Live preview.** The running app in a frame with selectable viewport widths.
+Turn on inspection and clicking an element opens the source line that produced
+it.
+
+**Server inspector.** Route and RPC traces from the dev server: status, timing,
+failures and which loader broke. Payload capture is opt-in, time-boxed and
+key-redacted.
+
+## DI inside Studio
+
+The same DI that runs standalone through \`niral di\` is built into Studio, with
+the services Studio already runs. It compiles what it writes, reads
+language-server diagnostics, runs the project's tests, reviews configuration for
+secrets and session problems, and reads failing requests from the dev server.
+
+Writes pause for Studio's editor guard, which refuses to overwrite unsaved work;
+Changed files offers a diff, Keep and Undo. Commands run through a shell tool
+that never invokes a shell: the command is tokenised and spawned directly, so
+there is no chaining, redirection or substitution, and anything destructive —
+including every Git write — stops for your approval.
+
+Bring your own model: OpenAI, Anthropic, Azure OpenAI, AWS Bedrock or any
+compatible endpoint. Credentials live in Studio's private data directory with
+owner-only permissions and are never written into your project.
+
+## Lost credentials
+
+A forgotten username is readable: \`auth.json\` in the data directory stores it
+in plaintext. Only the password is hashed.
+
+A forgotten password is replaced without losing the account. Stop Studio, then:
+
+\`\`\`sh
+niral-studio reset-password
+\`\`\`
+
+It keeps the username, projects, local history and saved DI conversations, and
+signs every existing session out. \`reset-admin\` is the heavier option: it
+discards the administrator entirely, and saved DI conversations are addressed by
+username, so they become unreachable unless the same username is chosen again.
+
+## What Studio is not
+
+It is not a sandbox. Running a project loads its \`.env\` and executes its code
+with your own account's privileges, so only open and run projects you trust.
+
+It is not multi-user or remote. One administrator, one machine, loopback only.
+Session scoping is not isolation: every session runs as the same OS user.
+
+Stored credentials are plaintext local files with owner-only permissions, not an
+encrypted vault or an OS keychain.
+`,
+  },
   cli: {
     title: "CLI reference",
     seoTitle: "Niral CLI Commands and Developer Tools | Niral Docs",
@@ -2440,6 +2545,7 @@ niral di status
 niral di ask "Explain this project's routes" --root ./myapp --read-only
 niral di ask "Add a contact page" --root ./myapp
 niral di chat --root ./myapp
+niral di chat --root ./myapp --new
 niral di new myblog "Customize the home page" --template blog
 niral di ask "Explain server blocks" --no-tools
 \`\`\`
@@ -2452,7 +2558,8 @@ with api-key auth: enter your HTTPS resource URL or \`/openai/v1\` base; a resou
 URL is expanded to \`/openai/v1\`, without an API-version query. Enter the exact
 deployment name for Azure, or exact model name for other providers.
 Custom keeps manual protocol, endpoint, auth and optional version choices.
-There is no endpoint probing. Amazon Bedrock is not yet supported.
+There is no endpoint probing. Amazon Bedrock is available in Niral Studio,
+which signs Converse requests with AWS SigV4; the CLI does not configure it.
 Setup asks for the credential variable name, never the key.
 Ctrl-C or end-of-input cancels without saving.
 For automation, pass explicit flags listed by \`niral di setup --help\`.
@@ -2463,6 +2570,12 @@ files, shell history or chat. \`setup\` stores settings and the variable name in
 It makes no API request and requires \`--replace\` to overwrite existing settings.
 \`status\` stays offline and reports credential availability without printing it.
 DI does not load .env files or use app-side \`NIRAL_AI_*\` settings.
+
+Replies stream as they arrive, with tool calls shown as they happen. \`chat\`
+keeps its history per project under \`NIRAL_HOME\`, so closing the terminal does
+not discard the conversation; \`--new\` starts a fresh session and \`/clear\`
+forgets. Transient provider failures (rate limits, dropped connections) retry
+twice with backoff; authentication failures surface immediately.
 
 Protocols: \`responses\`, \`chat-completions\`, \`anthropic\`. Explicit auth:
 \`bearer\`, \`api-key\`, \`x-api-key\`, \`none\`. The API base excludes the final
@@ -2476,8 +2589,17 @@ There is no auto-approve flag. \`--read-only\` removes writes, but still require
 approval. Noninteractive runs require \`ask <prompt> --no-tools\`; no workspace
 content is attached in that mode. Ctrl-C cancels pending work, not completed edits.
 
-The tools list one directory (at most 100 entries), read UTF-8 source/text files
-(at most 24 KiB), and create/replace approved source files. Edits require the hash
+The tools list one directory (at most 100 entries), search the project with
+relevance-ranked multi-word queries, read UTF-8 source/text files a page at a
+time, edit part of a file with anchored replacements, and create or replace whole
+files. \`check_file\` compiles what was written: the component compiler for
+\`.niral\`, \`.jsx\` and \`.tsx\`, the NiralScript compiler for \`.nrs\`, and a
+parse for \`.js\` and \`.ts\`. \`get_diagnostics\` reports language-server problems
+for \`.niral\` and \`.nrs\`. \`run_tests\` runs the project suite, \`security_check\`
+reviews configuration, \`get_runtime_errors\` reads failing requests from a running
+dev server, and \`git_status\`, \`git_diff\` and \`git_log\` are read-only: DI cannot
+stage, commit, push or discard. \`delegate\` hands one research question to a
+bounded helper that can only read. Edits require the hash
 from the latest read; a changed file rejects the edit. Approval displays full new
 content, not a computed diff. Original content/path/hash are backed up as private
 JSON under \`NIRAL_HOME/di-backups/<run-id>/\` before writing; originals for new
@@ -2486,8 +2608,8 @@ files are null. Backups are retained without pruning or automatic rollback.
 Workspace paths cannot escape the selected root. Dot paths, conventional data,
 dependency, build, backup and secret paths, symlinks, binary/unsupported files
 and hard-linked file reads/writes are blocked. NIRAL_HOME is excluded too.
-Supported extensions: .niral, .js, .mjs, .cjs, .ts, .jsx, .tsx, .css, .html, .md,
-.json, .txt, .sql. Gitignore rules are not interpreted. Ordinary source can still
+Supported extensions: .niral, .nrs, .js, .mjs, .cjs, .ts, .jsx, .tsx, .css,
+.html, .md, .json, .txt, .sql. Gitignore rules are not interpreted. Ordinary source can still
 contain secrets: review every read before sending it to your provider. These
 checks are not an OS sandbox or a guarantee against prompt injection/concurrent
 hostile filesystem changes. The model is instructed to read applicable AGENTS.md
@@ -2562,8 +2684,8 @@ LSP-capable editor can use.
 
   benchmarks: {
     title: "Benchmarks",
-    seoTitle: "Niral Framework and NiralScript Performance Benchmarks | Niral Docs",
-    description: "Full benchmarks for the Niral framework (SSR throughput, hydration, server rendering) and the NiralScript language (JS/TS/NRS per-call execution). Measured results, test conditions and reproducible methodology.",
+    seoTitle: "Niral and NiralScript Performance Benchmarks | Niral Docs",
+    description: "Benchmarks for the Niral framework covering SSR throughput, hydration and server rendering, plus NiralScript execution, with methodology and test conditions.",
     body: `
 Two independent benchmark suites. First the **Niral framework** — SSR
 throughput, hydration and server rendering against other web frameworks. Then

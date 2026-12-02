@@ -74,7 +74,7 @@ test("all sitemap pages expose complete SEO in initial HTML", async () => {
     const base = `http://localhost:${port}`;
     const sitemap = await (await fetch(base + "/sitemap.xml")).text();
     const urls = [...sitemap.matchAll(/<loc>([^<]+)<\/loc>/g)].map(match => match[1]);
-    assert.deepEqual(new Set(urls), new Set(["/", "/di", "/contact", "/about", "/niralscript", "/changelog", ...Object.keys(PAGES).map(slug => "/docs/" + slug)].map(path => "https://niral.site" + path)));
+    assert.deepEqual(new Set(urls), new Set(["/", "/di", "/studio", "/contact", "/about", "/niralscript", "/changelog", ...Object.keys(PAGES).map(slug => "/docs/" + slug)].map(path => "https://niral.site" + path)));
     assert.equal(urls.length, new Set(urls).size);
     assert.match(await (await fetch(base + "/robots.txt")).text(), /Sitemap: https:\/\/niral.site\/sitemap.xml/);
     const titles = new Set();
