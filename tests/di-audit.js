@@ -178,3 +178,51 @@ export function registerDiAuditTests(test) {
     assert.equal(Array.isArray(scanSource("const a = `unterminated ${", "x.js")), true);
   });
 }
+
+/**
+ * Starting and stopping long-running processes.
+ *
+ * The property that matters is the boundary: DI may stop what it started and
+ * nothing else. A server the user is running in their own terminal must stay
+ * untouched, whatever the model asks for.
+ */
+export function registerDiServerTests(test) {
+  test("server: a process that exits instead of serving is reported, not reported as started", async () => {
+    const { createServerTools } = await import("../src/di/shell.js");
+    const [start] = createServerTools({ cwd: process.cwd(), startTimeoutMs: 4000 });
+    const result = await start.execute({ command: "node --version", port: 4398 });
+    assert.equal(result.started, false);
+    assert.equal(typeof result.output, "string");
+    assert.match(result.note, /exited instead of serving/);
+  });
+
+  test("server: DI cannot stop a port it did not start", async () => {
+    const { createServerTools } = await import("../src/di/shell.js");
+    const [, stop] = createServerTools({ cwd: process.cwd() });
+    const result = await stop.execute({ port: 4397 });
+    assert.equal(result.stopped, false);
+    assert.match(result.note, /Nothing is running/);
+  });
+
+  test("server: arguments are validated before anything is spawned", async () => {
+    const { createServerTools } = await import("../src/di/shell.js");
+    const [start, stop] = createServerTools({ cwd: process.cwd() });
+    for (const bad of [{}, { command: "npm run dev" }, { port: 3000 }, { command: "", port: 3000 },
+                       { command: "npm run dev", port: 0 }, { command: "npm run dev", port: 70000 },
+                       { command: "npm run dev", port: 3000, extra: 1 }]) {
+      assert.equal(start.validate(bad), false, `accepted: ${JSON.stringify(bad)}`);
+    }
+    assert.equal(start.validate({ command: "npm run dev", port: 3000 }), true);
+    for (const bad of [{}, { port: "3000" }, { port: 0 }, { port: 3000, extra: 1 }]) {
+      assert.equal(stop.validate(bad), false, `accepted: ${JSON.stringify(bad)}`);
+    }
+    assert.equal(stop.validate({ port: 3000 }), true);
+  });
+
+  test("server: killing other processes stays blocked", async () => {
+    const { classify } = await import("../src/di/shell.js");
+    for (const command of ["kill 1234", "pkill -f node", "killall node", "lsof -ti:3000"]) {
+      assert.equal(classify(command, { root: process.cwd() }).allowed, false, `allowed: ${command}`);
+    }
+  });
+}

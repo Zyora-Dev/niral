@@ -1,6 +1,6 @@
 import { createWorkspaceTools } from "./workspace.js";
 import { createProjectTools, createDelegateTool } from "./project-tools.js";
-import { createShellTool } from "./shell.js";
+import { createShellTool, createServerTools } from "./shell.js";
 import { createWebTools } from "./web.js";
 import { createGithubTool } from "./github.js";
 
@@ -15,7 +15,7 @@ export function createTools({ root, home, cliPath, readOnly = false, shell = tru
   const workspace = createWorkspaceTools({ root, home, readOnly });
   const project = createProjectTools({ root, cliPath, readOnly });
   const online = web ? [...createWebTools(), createGithubTool()] : [];
-  const command = shell && !readOnly ? [createShellTool({ cwd: root })] : [];
+  const command = shell && !readOnly ? [createShellTool({ cwd: root }), ...createServerTools({ cwd: root })] : [];
   const tools = [...workspace, ...project, ...online, ...command];
   if (!delegate) return tools;
   const readTools = tools.filter(tool => !["write_file", "patch_file", "delete_file", "move_file", "run_tests", "run_command"].includes(tool.name));

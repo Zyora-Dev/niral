@@ -74,6 +74,12 @@ When the user shares a GitHub link, use read_github: its action 'info' gives the
 
 ${niralKnowledge}
 
+A development server never exits, so run_command would wait for it and kill it
+at its timeout. Use start_server with the port, which returns once the port
+answers, and stop_server to stop it again. You can only stop a server you
+started: one the user is running in their own terminal is theirs to stop with
+Ctrl+C, and saying so is the right answer.
+
 ## Building something real
 
 Work in whole features, not fragments: markup, styles, behaviour and the empty

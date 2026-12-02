@@ -173,3 +173,115 @@ export function createShellTool({ cwd, spawnImpl = spawn, timeoutMs = DEFAULT_TI
     },
   };
 }
+
+/**
+ * Long-running processes, started and stopped by DI.
+ *
+ * A dev server never exits, so run_command waits on it until the timeout kills
+ * it: the user sees two minutes of nothing, then a failure, with the server
+ * dead. These tools start it detached, wait for its port to answer, and keep a
+ * handle so it can be stopped again.
+ *
+ * Only processes started here can be stopped here. `kill`, `pkill` and
+ * `killall` stay blocked, so DI can never reach a process it did not launch —
+ * a database, an editor, or the user's own work.
+ */
+const RUNNING = new Map();
+
+/** Is something answering on this port? */
+async function portAnswers(port, signal) {
+  const { connect } = await import("node:net");
+  return new Promise(resolve => {
+    const socket = connect({ port, host: "127.0.0.1" });
+    const done = answered => { socket.destroy(); resolve(answered); };
+    socket.setTimeout(1000);
+    socket.on("connect", () => done(true));
+    socket.on("timeout", () => done(false));
+    socket.on("error", () => done(false));
+    signal?.addEventListener("abort", () => done(false), { once: true });
+  });
+}
+
+export function createServerTools({ cwd, spawnImpl = spawn, startTimeoutMs = 90_000 }) {
+  return [{
+    name: "start_server",
+    description: "Start a long-running process such as a development server, and leave it running. Use this instead of run_command for anything that does not exit on its own: run_command waits for the process to finish and kills it at its timeout. Returns once the port answers, with the first output so a startup failure is visible. Only one server at a time per port.",
+    parameters: {
+      type: "object", additionalProperties: false, required: ["command", "port"],
+      properties: {
+        command: { type: "string", minLength: 1, maxLength: 500, description: "The command that starts it, such as 'npm run dev'. No shell operators." },
+        port: { type: "integer", minimum: 1, maximum: 65535, description: "The port it listens on, so DI can tell when it is ready." },
+      },
+    },
+    validationIssue(args) {
+      if (!args || typeof args !== "object" || Array.isArray(args)) return "fields";
+      if (Object.keys(args).some(key => !["command", "port"].includes(key))) return "fields";
+      if (typeof args.command !== "string" || !args.command.trim() || args.command.length > 500 || args.command.includes("\0")) return "content";
+      if (!Number.isSafeInteger(args.port) || args.port < 1 || args.port > 65535) return "fields";
+      return null;
+    },
+    validate(args) { return this.validationIssue(args) === null; },
+    async execute({ command, port }, { signal } = {}) {
+      signal?.throwIfAborted();
+      if (RUNNING.has(port)) return { port, alreadyRunning: true, command: RUNNING.get(port).command, note: "A server DI started is already on this port. Stop it first to replace it." };
+      if (await portAnswers(port, signal)) return { port, alreadyRunning: true, startedByDi: false, note: "Something is already listening on this port. DI did not start it and cannot stop it." };
+
+      const plan = classify(command, { root: cwd });
+      if (!plan.program) throw new Error("DI: a command is required");
+      if (plan.destructive) throw new Error(`DI: ${plan.reason}`);
+
+      const child = spawnImpl(plan.program, plan.args, { cwd, shell: false, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, npm_config_yes: "true" } });
+      let output = "";
+      child.stdout?.on("data", chunk => { if (output.length < MAX_OUTPUT) output += chunk; });
+      child.stderr?.on("data", chunk => { if (output.length < MAX_OUTPUT) output += chunk; });
+
+      let exited = null;
+      child.on("close", code => { exited = code; RUNNING.delete(port); });
+      child.on("error", () => { exited = -1; RUNNING.delete(port); });
+
+      const deadline = Date.now() + startTimeoutMs;
+      while (Date.now() < deadline) {
+        if (signal?.aborted) { child.kill("SIGTERM"); signal.throwIfAborted(); }
+        if (exited !== null) return { port, started: false, exitCode: exited, output: output.slice(0, MAX_OUTPUT), note: "The process exited instead of serving. Read the output for the reason." };
+        if (await portAnswers(port, signal)) {
+          RUNNING.set(port, { child, command, pid: child.pid });
+          return { port, started: true, pid: child.pid, url: `http://localhost:${port}`, output: output.slice(0, 4000) };
+        }
+        await new Promise(resolve => setTimeout(resolve, 500));
+      }
+      // Still silent at the deadline: leave it running rather than killing work
+      // that may simply be slow to compile, and say so plainly.
+      RUNNING.set(port, { child, command, pid: child.pid });
+      return { port, started: false, stillStarting: true, pid: child.pid, output: output.slice(0, MAX_OUTPUT), note: "The port did not answer in time. The process is still running; it may still be compiling." };
+    },
+  }, {
+    name: "stop_server",
+    description: "Stop a server that DI started with start_server. DI cannot stop a process it did not start: anything else, including a server the user started in their own terminal, has to be stopped there.",
+    parameters: {
+      type: "object", additionalProperties: false, required: ["port"],
+      properties: { port: { type: "integer", minimum: 1, maximum: 65535, description: "The port given to start_server." } },
+    },
+    validationIssue(args) {
+      if (!args || typeof args !== "object" || Array.isArray(args)) return "fields";
+      if (Object.keys(args).some(key => key !== "port")) return "fields";
+      if (!Number.isSafeInteger(args.port) || args.port < 1 || args.port > 65535) return "fields";
+      return null;
+    },
+    validate(args) { return this.validationIssue(args) === null; },
+    async execute({ port }) {
+      const running = RUNNING.get(port);
+      if (!running) {
+        const busy = await portAnswers(port);
+        return { port, stopped: false, note: busy
+          ? "Something is listening on this port, but DI did not start it and cannot stop it. Stop it where it was started, usually with Ctrl+C in that terminal."
+          : "Nothing is running on this port." };
+      }
+      running.child.kill("SIGTERM");
+      // SIGTERM lets a dev server clean up; SIGKILL only if it ignores that.
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      if (!running.child.killed && running.child.exitCode === null) running.child.kill("SIGKILL");
+      RUNNING.delete(port);
+      return { port, stopped: true, command: running.command };
+    },
+  }];
+}

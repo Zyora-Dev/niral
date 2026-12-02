@@ -1,6 +1,6 @@
 {
   "name": "niral-di",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "description": "Niral DI — a terminal coding agent with your own model. Reads, edits and verifies your project, with approval on every change.",
   "author": "ZyoraLabs",
   "license": "MIT",
