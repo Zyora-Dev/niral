@@ -9,3 +9,10 @@ node_modules/.package-lock.json
 node_modules/**/test/**
 node_modules/**/tests/**
 node_modules/**/*.map
+
+# Language support ships in the separate Niral extension; registering these
+# here too would give anyone with both installed duplicate grammars.
+syntaxes/**
+snippets/**
+language-configuration.json
+niralscript-language-configuration.json

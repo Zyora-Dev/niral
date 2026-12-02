@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.7
+## 0.1.0
 
 Niral DI: a coding agent in the sidebar, running on a model you choose.
 
