@@ -177,7 +177,7 @@ export function createProjectTools({ root, cliPath, readOnly = false }) {
 
   tools.push({
     name: "get_runtime_errors",
-    description: "Report recent failing requests from a running development server: route, status, and which loader or RPC failed. Use this to debug a page that is broken at runtime rather than guessing. The project must be running with `niral dev`.",
+    description: "Report recent failing requests from a running development server: route, status, and which loader or RPC failed. Use this to debug a page that is broken at runtime rather than guessing. The project must be running with \`niral dev\`.",
     parameters: { type: "object", additionalProperties: false, required: [], properties: { port: { type: "integer", minimum: 1, maximum: 65535, description: "The dev server's port; 5199 by default." } } },
     validationIssue(args) {
       if (!args || typeof args !== "object" || Array.isArray(args)) return "fields";

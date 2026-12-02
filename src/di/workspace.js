@@ -1,8 +1,12 @@
 import { constants, openSync, closeSync, fstatSync, readFileSync, writeFileSync, lstatSync, readdirSync, realpathSync, mkdirSync, renameSync, rmSync, existsSync, chmodSync } from "node:fs";
 import { resolve, relative, join, dirname, basename, extname, isAbsolute, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
+import { scanSource, isLikelyFalsePositive, summarize, severityOf } from "./audit.js";
 
 const PRIVATE_NAMES = /^(?:data|node_modules|dist|build|coverage|vendor|backups?|secrets?|credentials?|\..*)$|(?:^|[._-])(?:env|secrets?|credentials?|private-key|tokens?|passwords?)(?:$|[._-])/i;
+
+/** Enough findings to act on; a longer list is read by nobody. */
+const MAX_AUDIT_FINDINGS = 60;
 const TEXT_EXTENSIONS = new Set([".niral", ".nrs", ".js", ".mjs", ".cjs", ".ts", ".jsx", ".tsx", ".css", ".html", ".md", ".json", ".txt", ".sql"]);
 const MAX_FILE = 24 * 1024;
 // A patch only carries its changed region, so the file it produces may be far
@@ -16,22 +20,21 @@ const CHECKABLE = new Set([".niral", ".nrs", ".js", ".mjs", ".cjs", ".jsx", ".ts
 const hash = (content) => createHash("sha256").update(content).digest("hex");
 const inside = (root, file) => file === root || file.startsWith(root + sep);
 
-let niralCompiler;
-let niralScriptCompiler;
-/** Load a compiler on first use; checks are rare and these modules are large. */
-async function loadCompiler() {
-  niralCompiler ??= (await import("../compiler/codegen.js")).compileClient;
-  return niralCompiler;
+/**
+ * The Niral compilers back check_file. They ship with the framework; a
+ * standalone DI install may not have them, so each is resolved once and
+ * missing ones leave their file types unchecked rather than breaking DI.
+ */
+const loaded = new Map();
+async function optional(specifier, pick) {
+  if (!loaded.has(specifier)) {
+    loaded.set(specifier, await import(specifier).then(pick, () => null));
+  }
+  return loaded.get(specifier);
 }
-async function loadNiralScript() {
-  niralScriptCompiler ??= (await import("../../niralscript/compile.js")).compileNiralScript;
-  return niralScriptCompiler;
-}
-let typeStripper;
-async function loadStripTypes() {
-  typeStripper ??= (await import("../compiler/typescript.js")).stripTypes;
-  return typeStripper;
-}
+const loadCompiler = () => optional("../compiler/codegen.js", module => module.compileClient);
+const loadNiralScript = () => optional("../../niralscript/compile.js", module => module.compileNiralScript);
+const loadStripTypes = () => optional("../compiler/typescript.js", module => module.stripTypes);
 
 /** Syntax-check JavaScript as a module without executing any of it.
  *  `new Function` is script scope, so module keywords are neutralised in place
@@ -130,7 +133,7 @@ export function createWorkspaceTools({ root, home, readOnly = false }) {
     return { written: path, hash: hash(Buffer.from(content)), backup };
   }
 
-  function tool(name, description, properties, execute, { optional: optionalKeys = [], pathless = false, ...extras } = {}) {
+  function tool(name, description, properties, execute, { optional: optionalKeys = [], pathless = false, directory = false, ...extras } = {}) {
     const keys = Object.keys(properties);
     const optional = new Set(optionalKeys);
     const required = keys.filter((key) => !optional.has(key));
@@ -140,7 +143,14 @@ export function createWorkspaceTools({ root, home, readOnly = false }) {
         || required.some((key) => !Object.hasOwn(args, key))) return "fields";
       if (pathless) return null;
       try { locate(args.path); } catch { return "path"; }
-      if (name !== "list_files" && !TEXT_EXTENSIONS.has(extname(args.path).toLowerCase())) return "file_type";
+      if (name !== "list_files" && !directory && !TEXT_EXTENSIONS.has(extname(args.path).toLowerCase())) return "file_type";
+      if (name === "move_file") {
+        if (typeof args.destination !== "string" || !args.destination.trim()) return "fields";
+        try { locate(args.destination); } catch { return "path"; }
+        if (!TEXT_EXTENSIONS.has(extname(args.destination).toLowerCase())) return "file_type";
+      }
+      if ((name === "delete_file" || name === "move_file")
+        && !(typeof args.expectedHash === "string" && /^[a-f0-9]{64}$/.test(args.expectedHash))) return "hash";
       if (name === "write_file") {
         if (typeof args.content !== "string" || args.content.includes("\0")) return "content";
         if (Buffer.byteLength(args.content) > MAX_FILE) return "content_size";
@@ -264,6 +274,46 @@ export function createWorkspaceTools({ root, home, readOnly = false }) {
       };
     }, { optional: ["startLine"], concurrent: true }),
   ];
+  tools.push(tool("audit_code", "Scan source for the security mistakes that should never ship: credentials written into code, SQL built by joining strings, untrusted values rendered as markup, data executed as code, weak randomness for secrets, and database calls with no visible authorization. Give a path to scan one file, or omit it to scan the project. This is pattern matching: it finds common, obvious problems and cannot see injection that crosses functions, authorization logic or anything in a dependency. Report what it finds and read the code yourself; never call a project secure because this passes.", {
+    path: { type: "string", maxLength: 1024, description: "Optional. One workspace-relative file to scan. Omit to scan every source file in the project." },
+  }, async ({ path }) => {
+    if (typeof path === "string" && path.trim()) {
+      const current = snapshot(path, MAX_PATCHED_FILE);
+      if (!current) throw new Error("DI: file not found");
+      const results = scanSource(current.content, path).filter(result => !isLikelyFalsePositive(result, path));
+      return { scanned: 1, summary: summarize(results), findings: results.slice(0, MAX_AUDIT_FINDINGS) };
+    }
+    const findings = [];
+    let scanned = 0;
+    let limited = false;
+    const walk = (dir) => {
+      if (limited) return;
+      let entries;
+      try { entries = readdirSync(locate(dir), { withFileTypes: true }); } catch { return; }
+      for (const entry of entries) {
+        if (limited) return;
+        const child = dir === "." ? entry.name : `${dir}/${entry.name}`;
+        try { locate(child, { file: !entry.isDirectory() }); } catch { continue; }
+        if (entry.isDirectory()) { walk(child); continue; }
+        if (!entry.isFile() || !TEXT_EXTENSIONS.has(extname(child).toLowerCase())) continue;
+        if (++scanned > MAX_SEARCH_FILES) { limited = true; return; }
+        let current;
+        try { current = snapshot(child, MAX_PATCHED_FILE); } catch { continue; }
+        if (!current) continue;
+        for (const result of scanSource(current.content, child)) {
+          if (!isLikelyFalsePositive(result, child)) findings.push(result);
+        }
+      }
+    };
+    walk(".");
+    findings.sort((a, b) => severityOf(a) - severityOf(b) || a.file.localeCompare(b.file) || a.line - b.line);
+    return {
+      scanned, truncated: limited || findings.length > MAX_AUDIT_FINDINGS,
+      summary: summarize(findings),
+      findings: findings.slice(0, MAX_AUDIT_FINDINGS),
+    };
+  }));
+
   tools.push(tool("check_file", "Compile a project file to find syntax and structure errors before relying on it. Run this after writing or patching a .niral, .nrs, .js, .mjs, .cjs or .jsx file, and fix what it reports. A clean result does not prove the code behaves correctly.", { path: pathSchema }, async ({ path }) => {
     const current = snapshot(path, MAX_PATCHED_FILE);
     if (!current) throw new Error("DI: file not found");
@@ -273,11 +323,18 @@ export function createWorkspaceTools({ root, home, readOnly = false }) {
       // Components and NiralScript go through their real compilers, which
       // also typecheck. JavaScript and TypeScript are parsed only — never
       // executed — so imports are valid and no project code runs.
-      if (extension === ".niral") (await loadCompiler())(current.content, { filename: path, runtime: "niral" });
-      else if (extension === ".nrs") (await loadNiralScript())(current.content, path);
-      else if (extension === ".jsx" || extension === ".tsx") (await loadCompiler())(current.content, { filename: path, runtime: "niral" });
-      else if (extension === ".ts") parseModule((await loadStripTypes())(current.content));
-      else parseModule(current.content);
+      if ([".niral", ".jsx", ".tsx"].includes(extension)) {
+        const compile = await loadCompiler();
+        if (!compile) return { path, checked: false, reason: "The Niral compiler is unavailable, so this file type cannot be checked. Install niral in the project for component checks." };
+        compile(current.content, { filename: path, runtime: "niral" });
+      } else if (extension === ".nrs") {
+        const compile = await loadNiralScript();
+        if (!compile) return { path, checked: false, reason: "The NiralScript compiler is unavailable, so .nrs files cannot be checked. Install niral or niralscript in the project." };
+        compile(current.content, path);
+      } else if (extension === ".ts") {
+        const strip = await loadStripTypes();
+        parseModule(strip ? strip(current.content) : current.content.replace(/^[ \t]*import\s+type\s[^\n]*$/gm, ""));
+      } else parseModule(current.content);
       return { path, checked: true, ok: true };
     } catch (error) {
       return {
@@ -290,6 +347,49 @@ export function createWorkspaceTools({ root, home, readOnly = false }) {
         },
       };
     }
+  }));
+  if (!readOnly) tools.push(tool("create_directory", "Create a directory inside the project, including any missing parents. Writing a file already creates its parent directories, so use this only when an empty directory is genuinely wanted.", {
+    path: { type: "string", minLength: 1, maxLength: 1024, description: "Project-relative directory path using /. Absolute paths and traversal are blocked." },
+  }, ({ path }) => {
+    const target = locate(path);
+    if (existsSync(target)) {
+      if (!lstatSync(target).isDirectory()) throw new Error("DI: a file already exists at that path");
+      return { created: path, existed: true };
+    }
+    mkdirSync(target, { recursive: true });
+    locate(path);
+    return { created: path, existed: false };
+  }, { directory: true }));
+  if (!readOnly) tools.push(tool("delete_file", "Permanently delete one project file after the user approves it. The original is backed up outside the project first, but this is not an undo: prefer leaving a file in place unless its removal was asked for. Directories cannot be deleted.", {
+    path: pathSchema,
+    expectedHash: { type: "string", pattern: "^[a-f0-9]{64}$", description: "Exact SHA-256 hash returned by read_file, so a file that changed since you read it is never deleted." },
+  }, ({ path, expectedHash }) => {
+    const current = snapshot(path, MAX_PATCHED_FILE);
+    if (!current) throw new Error("DI: file not found");
+    if (current.hash !== expectedHash) throw new Error("DI: file changed; read it again before deleting");
+    const target = locate(path, { file: true });
+    // Back up before removing: the content is otherwise unrecoverable.
+    mkdirSync(backupRoot, { recursive: true, mode: 0o700 });
+    const backup = join(backupRoot, `${randomUUID()}.json`);
+    writeFileSync(backup, JSON.stringify({ path: target, original: current.content, hash: current.hash, deleted: true }), { flag: "wx", mode: 0o600 });
+    if ((snapshot(path, MAX_PATCHED_FILE)?.hash ?? null) !== expectedHash) throw new Error("DI: file changed during delete");
+    rmSync(target, { force: true });
+    return { deleted: path, backup };
+  }), tool("move_file", "Rename or move one project file after the user approves it. The destination must not already exist; existing files are never replaced.", {
+    path: pathSchema,
+    destination: { type: "string", minLength: 1, maxLength: 1024, description: "The new project-relative path. Its parent directories are created if missing." },
+    expectedHash: { type: "string", pattern: "^[a-f0-9]{64}$", description: "Exact SHA-256 hash returned by read_file." },
+  }, ({ path, destination, expectedHash }) => {
+    const current = snapshot(path, MAX_PATCHED_FILE);
+    if (!current) throw new Error("DI: file not found");
+    if (current.hash !== expectedHash) throw new Error("DI: file changed; read it again before moving");
+    const from = locate(path, { file: true });
+    const to = locate(destination, { file: true });
+    if (existsSync(to)) throw new Error("DI: the destination already exists; choose another path");
+    mkdirSync(dirname(to), { recursive: true });
+    locate(destination, { file: true });
+    renameSync(from, to);
+    return { moved: path, to: destination, hash: current.hash };
   }));
   if (!readOnly) tools.push(tool("patch_file", "Edit part of an existing file by replacing exact text, without resending the whole file. Prefer this over write_file for existing files, and for any file too large to rewrite. Each oldText must appear exactly once and must not overlap another edit.", {
     path: pathSchema,

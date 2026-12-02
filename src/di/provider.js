@@ -1,9 +1,41 @@
 const PROTOCOLS = new Set(["chat-completions", "responses", "anthropic"]);
+/**
+ * Room for a real change: several files, or one long one, in a single reply.
+ * Every current coding model accepts at least this, and the user can raise or
+ * lower it with --max-output-tokens.
+ */
+const DEFAULT_OUTPUT_TOKENS = 16384;
 const AUTH = new Set(["bearer", "api-key", "x-api-key", "none"]);
 const TOOL_NAME = /^[a-zA-Z0-9_-]{1,64}$/;
 
+/**
+ * One message for every protocol violation made it impossible to tell a
+ * content filter from a truncated reply from a tool-argument parse failure.
+ * The reason is named, so the host can act on it and the user can report it.
+ */
+const REASONS = {
+  DI_RESPONSE_FILTERED: "the provider's content filter stopped the reply",
+  DI_RESPONSE_INCOMPLETE: "the reply ended early, often the output token limit",
+  DI_RESPONSE_EMPTY: "the provider returned nothing",
+  DI_RESPONSE_PROVIDER_ERROR: "the provider reported an error",
+  DI_RESPONSE_TOOL_ARGUMENTS: "the provider sent tool arguments that are not valid JSON",
+  DI_RESPONSE_JSON: "the response body was not valid JSON",
+  DI_RESPONSE_PROTOCOL: "the response did not match the configured protocol",
+  DI_RESPONSE_UNSUPPORTED: "the response used a shape DI does not support",
+};
+
+/**
+ * The reply hit the output budget. Recoverable: the agent can ask the model
+ * to continue in a smaller step rather than ending the run.
+ */
+function truncated() {
+  const error = new Error("DI: the reply reached the output token limit (DI_RESPONSE_TRUNCATED)");
+  error.code = "DI_RESPONSE_TRUNCATED";
+  return error;
+}
+
 function invalidResponse(code = "DI_RESPONSE_UNSUPPORTED") {
-  const error = new Error("DI: malformed or unsupported provider response");
+  const error = new Error(`DI: ${REASONS[code] ?? REASONS.DI_RESPONSE_UNSUPPORTED} (${code})`);
   error.code = code;
   return error;
 }
@@ -35,7 +67,7 @@ function decode(protocol, data) {
   if (protocol === "chat-completions") {
     const choice = data?.choices?.[0];
     const message = choice?.message;
-    if (choice?.finish_reason === "length") throw new Error("DI: provider output token limit reached");
+    if (choice?.finish_reason === "length") throw truncated();
     if (choice?.finish_reason === "content_filter") throw invalidResponse("DI_RESPONSE_FILTERED");
     if (!message || message.role !== "assistant") throw invalidResponse("DI_RESPONSE_PROTOCOL");
     if (!["stop", "tool_calls"].includes(choice.finish_reason)) throw invalidResponse("DI_RESPONSE_INCOMPLETE");
@@ -52,7 +84,7 @@ function decode(protocol, data) {
     if ((choice.finish_reason === "tool_calls") !== (toolCalls.length > 0)) throw invalidResponse();
     native = message;
   } else if (protocol === "responses") {
-    if (data?.status === "incomplete" && data.incomplete_details?.reason === "max_output_tokens") throw new Error("DI: provider output token limit reached");
+    if (data?.status === "incomplete" && data.incomplete_details?.reason === "max_output_tokens") throw truncated();
     if (data?.status === "incomplete" && data.incomplete_details?.reason === "content_filter") throw invalidResponse("DI_RESPONSE_FILTERED");
     if (!Array.isArray(data?.output) || typeof data?.status !== "string") throw invalidResponse("DI_RESPONSE_PROTOCOL");
     if (data.status !== "completed") throw invalidResponse("DI_RESPONSE_INCOMPLETE");
@@ -68,10 +100,16 @@ function decode(protocol, data) {
           else if (block?.type === "refusal" && typeof block.refusal === "string") { refused = true; content += block.refusal; }
           else throw invalidResponse();
         }
-      } else if (item?.type !== "reasoning") throw invalidResponse();
+      } else if (!item || typeof item.type !== "string") throw invalidResponse();
+      // Providers add output item types over time (reasoning, built-in tool
+      // calls). An unknown one is not an error: the assistant's own message
+      // and function calls are still present and valid.
+    }
+    if (!toolCalls.length && !content && !native.some(item => item?.type === "message" || item?.type === "function_call")) {
+      throw invalidResponse("DI_RESPONSE_EMPTY");
     }
   } else {
-    if (data?.stop_reason === "max_tokens") throw new Error("DI: provider output token limit reached");
+    if (data?.stop_reason === "max_tokens") throw truncated();
     if (data?.role !== "assistant" || !Array.isArray(data.content)) throw invalidResponse("DI_RESPONSE_PROTOCOL");
     if (!["end_turn", "tool_use", "stop_sequence", "refusal"].includes(data.stop_reason)) throw invalidResponse("DI_RESPONSE_INCOMPLETE");
     native = data.content;
@@ -314,9 +352,13 @@ export function createProvider({
         return protocol === "responses" ? { type: "function", ...definition } : { type: "function", function: definition };
       });
       const body = { model, stream: typeof onText === "function", ...(definitions.length ? { tools: definitions } : {}) };
-      if (protocol === "responses") Object.assign(body, { instructions: system, input: history, store: false, include: ["reasoning.encrypted_content"], max_output_tokens: maxOutputTokens });
-      else if (protocol === "anthropic") Object.assign(body, { system, messages: history, max_tokens: maxOutputTokens ?? 4096 });
-      else Object.assign(body, { messages: [...(system ? [{ role: "system", content: system }] : []), ...history], max_completion_tokens: maxOutputTokens });
+      // A coding agent writes whole files in one reply. 4096 tokens truncates
+      // a multi-file change mid-sentence, which surfaces to the user as a
+      // protocol error rather than as the budget it is.
+      const outputTokens = maxOutputTokens ?? DEFAULT_OUTPUT_TOKENS;
+      if (protocol === "responses") Object.assign(body, { instructions: system, input: history, store: false, include: ["reasoning.encrypted_content"], max_output_tokens: outputTokens });
+      else if (protocol === "anthropic") Object.assign(body, { system, messages: history, max_tokens: outputTokens });
+      else Object.assign(body, { messages: [...(system ? [{ role: "system", content: system }] : []), ...history], max_completion_tokens: outputTokens });
       const serialized = JSON.stringify(body);
       if (Buffer.byteLength(serialized) > maxRequestBytes) throw new Error("DI: request exceeded the byte limit");
       const headers = { "content-type": "application/json" };

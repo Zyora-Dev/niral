@@ -8,6 +8,9 @@ import { privateWrite } from "./auth.js";
 import { createDISettings } from "./di-settings.js";
 import { createBedrockProvider } from "./di-bedrock.js";
 import { createWebTools } from "./di-web.js";
+import { createGithubTool } from "./di-github.js";
+
+const githubTool = createGithubTool();
 import { createShellTool } from "./di-shell.js";
 
 const niralKnowledge = `## Niral
@@ -44,7 +47,7 @@ const agentPrompt = `You are Niral DI, a coding agent working inside Niral Studi
 4. Verify: check_file on every file you wrote or patched — it compiles .niral and .jsx/.tsx components, typechecks .nrs through the NiralScript compiler, and parses .js/.mjs/.cjs/.ts. get_diagnostics gives language-server errors for .niral and .nrs. run_tests when you changed behaviour. security_check after touching authentication, environment variables or routes handling user data. Fix what they report before replying.
 5. Finish with a short summary of the files you actually changed, not their contents.
 
-Read nearby routes and AGENTS.md first so your code matches existing conventions. Use git_status to see work already in progress, git_diff to review your own changes, git_log to match commit style. When a page fails at runtime, call get_runtime_errors instead of guessing.
+When the user shares a GitHub link, use read_github: its action 'info' gives the description and README, 'tree' lists the files, and 'file' reads one. A repository's web page is rendered in the browser, so fetching it returns navigation chrome rather than code. To work on the code rather than read it, propose cloning it into the workspace with run_command, which asks the user first. Read nearby routes and AGENTS.md first so your code matches existing conventions. Use git_status to see work already in progress, git_diff to review your own changes, git_log to match commit style. When a page fails at runtime, call get_runtime_errors instead of guessing.
 
 ## Honesty
 
@@ -149,7 +152,7 @@ function runFailure(error, agent = false) {
     ]).get(status) || (status >= 500 ? "The provider reported a server error. Check provider availability before retrying." : "Check endpoint, model, authentication and provider limits.");
     reason = `${http[1] === "Bedrock" ? "Bedrock" : "The provider"} returned HTTP ${status}. ${advice}`;
   }
-  if (runErrors.has(error?.code) && error.code.startsWith("DI_TOOL_ARGUMENTS_") && ["list_files", "search_files", "read_file", "check_file", "get_diagnostics", "run_tests", "git_status", "git_diff", "git_log", "security_check", "get_runtime_errors", "delegate", "write_file", "patch_file", "propose_file", "search_web", "fetch_webpage"].includes(error.toolName)) reason = `${error.toolName}: ${reason}`;
+  if (runErrors.has(error?.code) && error.code.startsWith("DI_TOOL_ARGUMENTS_") && ["list_files", "search_files", "read_file", "check_file", "get_diagnostics", "run_tests", "git_status", "git_diff", "git_log", "security_check", "get_runtime_errors", "delegate", "write_file", "patch_file", "delete_file", "move_file", "propose_file", "search_web", "fetch_webpage", "read_github"].includes(error.toolName)) reason = `${error.toolName}: ${reason}`;
   return `${reason || "DI stopped because of an unexpected provider or tool error. Check provider compatibility and try a smaller request."} ${agent ? "Completed file edits remain saved. Review the changed files separately." : "No files were saved automatically. Review any queued proposals separately."}`;
 }
 
@@ -297,7 +300,9 @@ export function createDI({ projects, isSessionValid, dataDir, getOwner = owner =
     const reader = workspace.find(tool => tool.name === "read_file");
     const writer = workspace.find(tool => tool.name === "write_file");
     const patcher = workspace.find(tool => tool.name === "patch_file");
-    const tools = workspace.filter(tool => !["write_file", "patch_file"].includes(tool.name)).map(tool => ({ ...tool, execute(args, options) {
+    const remover = workspace.find(tool => tool.name === "delete_file");
+    const mover = workspace.find(tool => tool.name === "move_file");
+    const tools = workspace.filter(tool => !["write_file", "patch_file", "delete_file", "move_file"].includes(tool.name)).map(tool => ({ ...tool, execute(args, options) {
       if (tool.name === "read_file") projects.files.read(entry.id, args.path);
       return tool.execute(args, options);
     } }));
@@ -360,7 +365,7 @@ export function createDI({ projects, isSessionValid, dataDir, getOwner = owner =
         };
       },
     };
-    const webTools = createWebTools(webOptions);
+    const webTools = [...createWebTools(webOptions), githubTool];
     tools.push(...webTools);
     /** Agent writes pause for Studio's editor guard, then commit through the
      *  underlying tool. Shared by whole-file writes and anchored patches. */
@@ -431,7 +436,7 @@ export function createDI({ projects, isSessionValid, dataDir, getOwner = owner =
         if (entry.delegations >= 4) return { error: "Delegation limit reached for this run. Answer with what you already know." };
         entry.delegations = (entry.delegations || 0) + 1;
         const readOnlyTools = workspace
-          .filter(tool => !["write_file", "patch_file"].includes(tool.name))
+          .filter(tool => !["write_file", "patch_file", "delete_file", "move_file"].includes(tool.name))
           .map(tool => ({ ...tool, execute: (args, options) => tool.execute(args, options) }));
         try {
           const result = await runAgent({
@@ -584,6 +589,22 @@ export function createDI({ projects, isSessionValid, dataDir, getOwner = owner =
         };
       },
     });
+    if (input.agent && remover) tools.push({
+      ...remover,
+      execute(args, options) {
+        projects.files.read(entry.id, args.path);
+        const result = remover.execute(args, options);
+        entry.changes.push({ id: randomUUID(), runId: entry.runId, path: args.path, base: "", content: "", revision: args.expectedHash, hash: null, status: "deleted" });
+        return result;
+      },
+    });
+    if (input.agent && mover) tools.push({
+      ...mover,
+      execute(args, options) {
+        projects.files.read(entry.id, args.path);
+        return mover.execute(args, options);
+      },
+    });
     if (input.agent) tools.push(shellTool);
     else if (!input.readOnly) tools.push({
       ...writer, name: "propose_file", description: "Propose full source content for editor review, not a disk write. Existing files need the read_file hash; new files need null. Creating parent folders is not supported. The user must separately apply and save proposals.",
@@ -671,6 +692,7 @@ export function createDI({ projects, isSessionValid, dataDir, getOwner = owner =
       authorize: (call, { signal }) => {
         const live = () => !signal.aborted && isSessionValid(entry.owner) && !closed;
         if (!input.agent || webTools.some(tool => tool.name === call.name)) return authorize(entry, call, signal);
+        if (["delete_file", "move_file"].includes(call.name)) return authorize(entry, call, signal);
         if (call.name !== "run_command") return live();
         let plan;
         try { plan = shellTool.classify(call.arguments?.command ?? ""); }

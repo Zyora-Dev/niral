@@ -279,13 +279,14 @@ export function registerDiTests(test) {
     assert.equal(JSON.stringify(events).includes("private tool output"), false);
   });
 
-  test("DI output budgets use provider defaults where supported and accept explicit overrides", async () => {
+  test("DI output budgets default to room for a multi-file change and accept explicit overrides", async () => {
     const fields = { "chat-completions": "max_completion_tokens", responses: "max_output_tokens", anthropic: "max_tokens" };
     for (const [protocol, field] of Object.entries(fields)) {
+      // Every protocol gets the same budget: a coding agent writes whole files,
+      // and a provider default of a few thousand tokens truncates mid-change.
       const defaults = mockProvider(protocol);
       await defaults.provider.complete({ messages: [] });
-      if (protocol === "anthropic") assert.equal(defaults.requests[0].body[field], 4096);
-      else assert.equal(Object.hasOwn(defaults.requests[0].body, field), false);
+      assert.equal(defaults.requests[0].body[field], 16384);
       const custom = mockProvider(protocol, undefined, { maxOutputTokens: 32768 });
       await custom.provider.complete({ messages: [] });
       assert.equal(custom.requests[0].body[field], 32768);
@@ -341,8 +342,8 @@ export function registerDiTests(test) {
       const network = createProvider(config, { fetchImpl: async () => { throw new Error("test-secret"); } });
       await assert.rejects(network.complete(request), (error) => /connection failed/.test(error.message) && !error.message.includes("test-secret"));
       const broken = new Response(new ReadableStream({ start(controller) { controller.error(new Error("test-secret")); } }));
-      await assert.rejects(mockProvider("chat-completions", [broken]).provider.complete(request), /malformed/);
-      await assert.rejects(mockProvider("chat-completions", [new Response("test-secret")]).provider.complete(request), /malformed/);
+      await assert.rejects(mockProvider("chat-completions", [broken]).provider.complete(request), /DI_RESPONSE_/);
+      await assert.rejects(mockProvider("chat-completions", [new Response("test-secret")]).provider.complete(request), /DI_RESPONSE_/);
     } finally { clearTimeout(keepAlive); }
   });
 
@@ -479,13 +480,13 @@ export function registerDiTests(test) {
       { choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [chatCall, chatCall] } }] },
       { choices: [{ finish_reason: "tool_calls", message: { role: "assistant", tool_calls: [{ ...chatCall, function: { name: call.name, arguments: "[]" } }] } }] },
     ];
-    for (const reply of invalid) await assert.rejects(mockProvider("chat-completions", [reply]).provider.complete({ messages: [] }), /malformed/);
+    for (const reply of invalid) await assert.rejects(mockProvider("chat-completions", [reply]).provider.complete({ messages: [] }), /DI_RESPONSE_/);
     for (const args of [null, [], {}, 42]) {
       const reply = structuredClone(fixtures["chat-completions"][0]);
       reply.choices[0].message.tool_calls[0].function.arguments = args;
-      await assert.rejects(mockProvider("chat-completions", [reply]).provider.complete({ messages: [] }), /malformed/);
+      await assert.rejects(mockProvider("chat-completions", [reply]).provider.complete({ messages: [] }), /DI_RESPONSE_/);
     }
-    await assert.rejects(mockProvider("responses", [{ ...fixtures.responses[0], status: "incomplete" }]).provider.complete({ messages: [] }), /malformed/);
+    await assert.rejects(mockProvider("responses", [{ ...fixtures.responses[0], status: "incomplete" }]).provider.complete({ messages: [] }), /DI_RESPONSE_/);
     await assert.rejects(mockProvider("chat-completions", [{ choices: [{ finish_reason: "length", message: { role: "assistant", content: "partial", tool_calls: [chatCall] } }] }]).provider.complete({ messages: [] }), /output token limit/);
     await assert.rejects(mockProvider("responses", [{ ...fixtures.responses[0], status: "incomplete", incomplete_details: { reason: "max_output_tokens" } }]).provider.complete({ messages: [] }), /output token limit/);
     await assert.rejects(mockProvider("anthropic", [{ ...fixtures.anthropic[0], stop_reason: "max_tokens" }]).provider.complete({ messages: [] }), /output token limit/);

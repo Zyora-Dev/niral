@@ -1,7 +1,7 @@
 {
   "name": "niral",
   "version": "0.1.9",
-  "description": "Niral (நிரல்) — the zero-dependency full-stack web framework by ZyoraLabs.",
+  "description": "Niral (\u0ba8\u0bbf\u0bb0\u0bb2\u0bcd) \u2014 the zero-dependency full-stack web framework by ZyoraLabs.",
   "type": "module",
   "main": "./src/index.js",
   "bin": {
@@ -22,8 +22,10 @@
   "scripts": {
     "prepare:docs": "node apps/docs/prepare.server.js",
     "sync:niralscript": "node scripts/sync-niralscript.mjs",
+    "vendor:di": "node scripts/vendor-di.js",
+    "check:di": "node scripts/vendor-di.js --check",
     "test": "node tests/run.js",
-    "test:release": "node tests/release.js"
+    "test:release": "node scripts/vendor-di.js --check && node tests/release.js"
   },
   "dependencies": {}
 }

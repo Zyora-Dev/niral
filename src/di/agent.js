@@ -71,6 +71,10 @@ export async function runAgent({
   const usage = [];
   const seenCalls = new Set();
   let toolCalls = 0;
+  // A truncated reply is retried a bounded number of times, so a model that
+  // keeps overrunning cannot loop forever.
+  const MAX_TRUNCATIONS = 3;
+  let truncations = 0;
   let validationRetries = 0;
   try {
     for (let turn = 1; turn <= maxTurns; turn++) {
@@ -92,6 +96,19 @@ export async function runAgent({
           // Only transient, nothing-was-produced failures are retried: a rate
           // limit or a dropped connection. Anything the model actually said,
           // and every client-side rejection, is surfaced unchanged.
+          // A reply that hit the output budget is not a failure to report: the
+          // model was mid-answer. Tell it so, and let it continue in smaller
+          // steps. Ending the run here is what makes a long task look broken.
+          if (error?.code === "DI_RESPONSE_TRUNCATED") {
+            if (truncations >= MAX_TRUNCATIONS) throw error;
+            truncations += 1;
+            onEvent?.({ type: "retry", turn, attempt: truncations, reason: "reply reached the output limit; continuing in smaller steps" });
+            messages.push({
+              role: "user",
+              content: "Your previous reply reached the output token limit and was discarded. Continue the task in smaller steps: change one file per reply, and keep explanation to a sentence.",
+            });
+            continue;
+          }
           if (attempt >= maxProviderRetries || emitted || !isTransient(error)) throw error;
           onEvent?.({ type: "retry", turn, attempt: attempt + 1, reason: String(error?.message ?? "").slice(0, 200) });
           const wait = Math.min(8000, 500 * 2 ** attempt);

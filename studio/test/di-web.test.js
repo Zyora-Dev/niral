@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { PassThrough } from "node:stream";
 import { EventEmitter } from "node:events";
-import { load } from "cheerio";
 import { extractStructured } from "../di-web.js";
+import { extractDocument } from "../../src/di/html.js";
 import { createWebTools } from "../di-web.js";
 
 function fixture(pages, lookupImpl = async () => [{ address: "93.184.216.34", family: 4 }]) {
@@ -114,7 +114,7 @@ test("client-rendered pages yield their embedded data without running scripts", 
     <script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"heading":"Q4 Revenue","items":[{"name":"Acme","total":4200}]}},"buildId":"abc123","apiToken":"SECRET-VALUE","_internal":"x"}</script>
     <script type="application/ld+json">{"@type":"Organization","name":"Acme"}</script>
     </head><body><div id="root"></div></body></html>`;
-  const result = extractStructured(load(html));
+  const result = extractStructured(extractDocument(html));
 
   // The page body is empty, yet the content it shipped is still recovered.
   assert.equal(result.meta.description, "Realtime sales dashboard");
@@ -131,6 +131,6 @@ test("client-rendered pages yield their embedded data without running scripts", 
   }
 
   // Malformed or absent payloads degrade quietly rather than throwing.
-  assert.deepEqual(extractStructured(load("<html><body>plain</body></html>")), { data: [], meta: {} });
-  assert.deepEqual(extractStructured(load('<script type="application/ld+json">{broken</script>')).data, []);
+  assert.deepEqual(extractStructured(extractDocument("<html><body>plain</body></html>")), { data: [], meta: {} });
+  assert.deepEqual(extractStructured(extractDocument('<script type="application/ld+json">{broken</script>')).data, []);
 });

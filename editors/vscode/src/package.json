@@ -1,0 +1,262 @@
+{
+  "name": "niral-vscode",
+  "displayName": "Niral",
+  "description": "Language support for Niral and NiralScript: highlighting, diagnostics, completions, hover, snippets and .nrs definitions.",
+  "icon": "icon.png",
+  "version": "0.4.4",
+  "publisher": "zyoralabs",
+  "license": "MIT",
+  "homepage": "https://niral.site/di",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Zyora-Dev/niral.git",
+    "directory": "editors/vscode/src"
+  },
+  "bugs": {
+    "url": "https://github.com/Zyora-Dev/niral/issues"
+  },
+  "engines": {
+    "vscode": "^1.80.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Snippets",
+    "Linters"
+  ],
+  "keywords": [
+    "niral",
+    "niralscript",
+    "nrs",
+    "fullstack",
+    "compiler"
+  ],
+  "galleryBanner": {
+    "color": "#120A24",
+    "theme": "dark"
+  },
+  "main": "./extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "The language server runs the project's own niral CLI, so diagnostics and completions stay off until the workspace is trusted. Highlighting and snippets work either way."
+    },
+    "virtualWorkspaces": {
+      "supported": "limited",
+      "description": "The language server needs files on disk. Highlighting and snippets work in virtual workspaces."
+    }
+  },
+  "activationEvents": [
+    "onCommand:niral.di.configure",
+    "onLanguage:niral",
+    "onLanguage:niralscript",
+    "onView:niral.di.chat"
+  ],
+  "contributes": {
+    "languages": [
+      {
+        "id": "niral",
+        "aliases": [
+          "Niral",
+          "niral"
+        ],
+        "extensions": [
+          ".niral"
+        ],
+        "configuration": "./language-configuration.json",
+        "icon": {
+          "light": "./icon.png",
+          "dark": "./icon.png"
+        }
+      },
+      {
+        "id": "niralscript",
+        "aliases": [
+          "NiralScript",
+          "niralscript"
+        ],
+        "extensions": [
+          ".nrs"
+        ],
+        "configuration": "./niralscript-language-configuration.json",
+        "icon": {
+          "light": "./icon.png",
+          "dark": "./icon.png"
+        }
+      }
+    ],
+    "grammars": [
+      {
+        "language": "niralscript",
+        "scopeName": "source.niralscript",
+        "path": "./syntaxes/niralscript.tmLanguage.json"
+      },
+      {
+        "language": "niral",
+        "scopeName": "source.niral",
+        "path": "./syntaxes/niral.tmLanguage.json",
+        "embeddedLanguages": {
+          "meta.embedded.block.javascript": "javascript",
+          "meta.embedded.block.python": "python",
+          "meta.embedded.block.ruby": "ruby",
+          "meta.embedded.block.go": "go",
+          "meta.embedded.block.css": "css",
+          "meta.embedded.expression.javascript": "javascript"
+        }
+      }
+    ],
+    "snippets": [
+      {
+        "language": "niral",
+        "path": "./snippets/niral.json"
+      },
+      {
+        "language": "niralscript",
+        "path": "./snippets/niralscript.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "niral.restartServer",
+        "title": "Restart Language Server",
+        "category": "Niral"
+      },
+      {
+        "command": "niral.showOutput",
+        "title": "Show Language Server Output",
+        "category": "Niral"
+      },
+      {
+        "command": "niral.openDocs",
+        "title": "Open Documentation",
+        "category": "Niral"
+      },
+      {
+        "command": "niral.di.focus",
+        "title": "Open chat",
+        "category": "Niral DI"
+      },
+      {
+        "command": "niral.di.configure",
+        "title": "Configure provider",
+        "category": "Niral DI"
+      },
+      {
+        "command": "niral.di.clear",
+        "title": "Clear conversation",
+        "category": "Niral DI"
+      }
+    ],
+    "configuration": {
+      "title": "Niral",
+      "properties": {
+        "niral.serverPath": {
+          "type": "string",
+          "default": "",
+          "markdownDescription": "Path to the Niral CLI (`bin/niral.js`). Leave empty to auto-detect from `node_modules` or a sibling checkout.",
+          "scope": "machine-overridable"
+        },
+        "niral.niralscriptStrictTypes": {
+          "type": "boolean",
+          "default": false,
+          "markdownDescription": "Require narrowing `unknown` and nullable values in standalone `.nrs` checking, matching `nrs check --strict`."
+        },
+        "niral.niralscriptGlobals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "markdownDescription": "Explicit host globals for standalone `.nrs` checking \u2014 the same contract as `nrs --global`."
+        },
+        "niral.showStatusBar": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show Niral language server status in the status bar while a Niral or NiralScript file is open."
+        },
+        "niral.di.protocol": {
+          "type": "string",
+          "enum": [
+            "chat-completions",
+            "responses",
+            "anthropic"
+          ],
+          "default": "chat-completions",
+          "description": "API protocol your provider speaks."
+        },
+        "niral.di.baseURL": {
+          "type": "string",
+          "default": "",
+          "description": "API base URL, without the final operation path. Set by \u201cNiral DI: Configure provider\u201d."
+        },
+        "niral.di.model": {
+          "type": "string",
+          "default": "",
+          "description": "Exact model or deployment name. There is no default model."
+        },
+        "niral.di.auth": {
+          "type": "string",
+          "enum": [
+            "bearer",
+            "api-key",
+            "x-api-key",
+            "none"
+          ],
+          "default": "bearer",
+          "description": "How the credential is sent. Use none only for local endpoints."
+        },
+        "niral.di.apiVersion": {
+          "type": "string",
+          "default": "",
+          "description": "API version, when the provider requires one (Azure, Anthropic)."
+        },
+        "niral.di.maxOutputTokens": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "default": null,
+          "description": "Optional output token budget. Leave unset to use the provider default."
+        },
+        "niral.di.autoApproveReads": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run read-only tools without a prompt. Writes, patches and test runs always ask."
+        },
+        "niral.di.recentModels": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": [],
+          "description": "Recently used model names, offered by the model picker."
+        },
+        "niral.di.autoApproveSafeCommands": {
+          "type": "boolean",
+          "default": true,
+          "description": "Run reviewed safe commands (npm install, niral add, git status, ls) without a prompt. Everything else, and anything destructive, always asks."
+        }
+      }
+    },
+    "viewsContainers": {
+      "activitybar": [
+        {
+          "id": "niral-di",
+          "title": "Niral DI",
+          "icon": "icon.png"
+        }
+      ]
+    },
+    "views": {
+      "niral-di": [
+        {
+          "id": "niral.di.chat",
+          "name": "Chat",
+          "type": "webview"
+        }
+      ]
+    }
+  },
+  "dependencies": {
+    "niral-di": "^0.1.6"
+  }
+}

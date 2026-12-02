@@ -85,9 +85,9 @@
         <p class="eyebrow"><img src={icons + "terminal.svg"} alt="" width="18" height="18" /> DEVELOPER INTELLIGENCE / BUILT INTO NIRAL</p>
         <h1 id="di-title">Niral <span>DI.</span></h1>
         <p class="intro-line">Your project. Your model.<br />Your call.</p>
-        <p class="intro-description">Developer Intelligence with your chosen provider. Run it standalone in your terminal with <code>niral di</code>, or use it built into <a href="/studio">Niral Studio</a>. Understand a codebase, make reviewed changes, and verify them — every workspace tool waits for your approval.</p>
+        <p class="intro-description">Developer Intelligence with your chosen provider. Install it standalone with <code>npm i -g niral-di</code>, run it inside Niral as <code>niral di</code>, or use it built into <a href="/studio">Niral Studio</a>. Understand a codebase, make reviewed changes, and verify them — every workspace tool waits for your approval.</p>
         <div class="intro-actions"><a class="primary-link" href="#setup">Set up DI <img src={icons + "arrow-down.svg"} alt="" width="18" height="18" /></a><a class="text-link" href="#commands">Explore the commands <img src={icons + "arrow-up-right.svg"} alt="" width="18" height="18" /></a></div>
-        <div class="facts"><span><strong>0</strong> runtime dependencies</span><span><strong>14</strong> workspace tools</span><span><strong>4</strong> provider protocols</span><span><img src={icons + "user-check.svg"} alt="" width="20" height="20" /> Per-tool approval</span></div>
+        <div class="facts"><span><strong>0</strong> runtime dependencies</span><span><strong>18</strong> workspace tools</span><span><strong>4</strong> provider protocols</span><span><img src={icons + "user-check.svg"} alt="" width="20" height="20" /> Per-tool approval</span></div>
       </div>
     </section>
 
@@ -113,7 +113,7 @@
       </div>
     </div></section>
 
-    <section class="section wrap" id="commands" aria-labelledby="commands-title"><div class="section-heading"><p class="eyebrow">03 / COMMAND REFERENCE</p><h2 id="commands-title">From the first question<br />to the next change.</h2><p>Five commands, with workspace, read-only and prompt-only modes. DI never starts a server, installs dependencies or deploys your app.</p></div>
+    <section class="section wrap" id="commands" aria-labelledby="commands-title"><div class="section-heading"><p class="eyebrow">03 / COMMAND REFERENCE</p><h2 id="commands-title">From the first question<br />to the next change.</h2><p>Five commands, with workspace, read-only and prompt-only modes. DI never starts a server, installs dependencies or deploys your app.</p><p class="command-note">Shown as <code>niral di</code>, the form used inside a Niral project. With the standalone package the command is <code>niral-di</code> and every flag is identical. <a href="/docs/niral-di">Install and troubleshooting</a>.</p></div>
       <div class="command-list">{#for command of commands key command.name}<article class="command-row"><div><span class="small-label">{command.name}</span><h3>{command.label}</h3></div><div class="command-content"><div class="code-row"><code>{command.code}</code><button type="button" class="copy" aria-label={"Copy " + command.name + " command"} title={"Copy " + command.name + " command"} on:click={() => copyCommand(command.code)}><img src={icons + "copy.svg"} alt="" width="17" height="17" /></button></div><p>{command.text}</p></div></article>{/for}</div>
       <p class="copy-status" role="status" aria-live="polite">{copyStatus}</p>
     </section>
@@ -174,7 +174,10 @@
   .section { padding-block: 76px; scroll-margin-top: 96px; }
   .section-heading { max-width: 650px; margin-bottom: 40px; }
   h2 { font-size: 38px; line-height: 1.22; font-weight: 500; margin-top: 18px; }
-  .section-heading > p:last-child:not(.eyebrow) { margin-top: 20px; }
+  .section-heading > p:not(.eyebrow) { margin-top: 20px; }
+  /* A quieter aside under the section intro: it clarifies the command
+     name rather than competing with it. */
+  .command-note { font-size: 14px; opacity: .72; }
   h3 { font-size: 17px; font-weight: 550; line-height: 1.5; }
   .flow-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); list-style: none; padding: 0; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; }
   .flow-grid li { padding: 26px; position: relative; border-right: 1px solid var(--line); background: #1d0f38; }

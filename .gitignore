@@ -27,7 +27,9 @@ editors/vscode/*.vsix
 .vscode/
 .agents/
 deploy/
-editors/
+editors/vscode/src/node_modules/
+editors/vscode/src/*.vsix
+packages/*/*.tgz
 docs/archive/
 AGENTS.md
 CLAUDE.md

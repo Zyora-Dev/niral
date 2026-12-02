@@ -181,6 +181,48 @@ export function registerDiCliTests(test) {
     }
   });
 
+  test("delete and move back up originals and refuse stale or unsafe targets", async () => {
+    await fixture(async ({ root, env }) => {
+      const tools = createWorkspaceTools({ root, home: env.NIRAL_HOME });
+      const read = tools.find((tool) => tool.name === "read_file");
+      const remove = tools.find((tool) => tool.name === "delete_file");
+      const move = tools.find((tool) => tool.name === "move_file");
+
+      writeFileSync(join(root, "gone.js"), "export const gone = 1;\n");
+      const hash = read.execute({ path: "gone.js" }).hash;
+
+      // A file that changed since it was read is never removed.
+      assert.throws(() => remove.execute({ path: "gone.js", expectedHash: "0".repeat(64) }, {}), /read it again/);
+      assert.equal(existsSync(join(root, "gone.js")), true);
+
+      // The original is recoverable from the backup after deletion.
+      const deleted = remove.execute({ path: "gone.js", expectedHash: hash }, {});
+      assert.equal(existsSync(join(root, "gone.js")), false);
+      const backup = JSON.parse(readFileSync(deleted.backup, "utf8"));
+      assert.equal(backup.original, "export const gone = 1;\n");
+      assert.equal(backup.deleted, true);
+
+      // Moving creates missing parents but never replaces an existing file.
+      writeFileSync(join(root, "here.js"), "export const here = 1;\n");
+      writeFileSync(join(root, "taken.js"), "x");
+      const moveHash = read.execute({ path: "here.js" }).hash;
+      assert.throws(() => move.execute({ path: "here.js", destination: "taken.js", expectedHash: moveHash }, {}), /already exists/);
+      move.execute({ path: "here.js", destination: "lib/nested/moved.js", expectedHash: moveHash }, {});
+      assert.equal(readFileSync(join(root, "lib/nested/moved.js"), "utf8"), "export const here = 1;\n");
+      assert.equal(existsSync(join(root, "here.js")), false);
+
+      // Neither tool accepts a path outside the project or a bad hash.
+      assert.equal(remove.validate({ path: "../outside.js", expectedHash: hash }), false);
+      assert.equal(remove.validate({ path: "gone.js", expectedHash: "short" }), false);
+      assert.equal(move.validate({ path: "a.js", destination: "../out.js", expectedHash: hash }), false);
+
+      // Read-only sessions get neither.
+      const readOnly = createWorkspaceTools({ root, home: env.NIRAL_HOME, readOnly: true }).map((tool) => tool.name);
+      assert.equal(readOnly.includes("delete_file"), false);
+      assert.equal(readOnly.includes("move_file"), false);
+    });
+  });
+
   test("CLI diagnostics and delegation work without Studio", async () => {
     await fixture(async ({ root, env }) => {
       const cliPath = fileURLToPath(new URL("../bin/niral.js", import.meta.url));
@@ -395,7 +437,7 @@ export function registerDiCliTests(test) {
       const aborted = new AbortController(); aborted.abort();
       assert.throws(() => write.execute({ path: "aborted.js", content: "no", expectedHash: null }, { signal: aborted.signal }));
       assert.equal(existsSync(join(root, "aborted.js")), false);
-      assert.deepEqual(createWorkspaceTools({ root, home: env.NIRAL_HOME, readOnly: true }).map((tool) => tool.name), ["list_files", "search_files", "read_file", "check_file"]);
+      assert.deepEqual(createWorkspaceTools({ root, home: env.NIRAL_HOME, readOnly: true }).map((tool) => tool.name), ["list_files", "search_files", "read_file", "audit_code", "check_file"]);
     });
   });
 
