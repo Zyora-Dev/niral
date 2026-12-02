@@ -1,9 +1,9 @@
 {
   "name": "niral-vscode",
-  "displayName": "Niral",
-  "description": "Language support for Niral and NiralScript: highlighting, diagnostics, completions, hover, snippets and .nrs definitions.",
+  "displayName": "Niral DI",
+  "description": "A coding agent in your sidebar, running on a model you choose. Reads your project, edits it, verifies its own work, and asks before every change. Plus language support for Niral and NiralScript.",
   "icon": "icon.png",
-  "version": "0.4.6",
+  "version": "0.4.7",
   "publisher": "zyoralabs",
   "license": "MIT",
   "homepage": "https://niral.site/di",
@@ -19,16 +19,24 @@
     "vscode": "^1.80.0"
   },
   "categories": [
+    "AI",
+    "Chat",
     "Programming Languages",
     "Snippets",
     "Linters"
   ],
   "keywords": [
+    "ai",
+    "agent",
+    "coding assistant",
+    "chat",
+    "copilot alternative",
+    "openai",
+    "claude",
+    "azure openai",
     "niral",
     "niralscript",
-    "nrs",
-    "fullstack",
-    "compiler"
+    "nrs"
   ],
   "galleryBanner": {
     "color": "#120A24",

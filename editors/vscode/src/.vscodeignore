@@ -1,0 +1,11 @@
+# Everything the marketplace does not need. node_modules is kept: the DI
+# engine is bundled there, so the extension works without a project install.
+.vscode/**
+.gitignore
+.vscodeignore
+*.vsix
+package-lock.json
+node_modules/.package-lock.json
+node_modules/**/test/**
+node_modules/**/tests/**
+node_modules/**/*.map

@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.4.7
+
+Niral DI: a coding agent in the sidebar, running on a model you choose.
+
+- **Chat panel** with streaming replies, conversation threads, attachments and
+  slash commands. Replies render as written: links, headings and lists.
+- **Nineteen tools** — read, search, create, edit, move and delete files;
+  compile and typecheck; read diagnostics; run tests; inspect Git history;
+  fetch a public page; read a public GitHub repository; and a read-only
+  research helper.
+- **Security scanning** finds credentials written into source, SQL built by
+  joining strings, markup written from untrusted values, data executed as
+  code, weak randomness for secrets, and database calls with no visible
+  authorization.
+- **Development servers** start in the background and stop again, instead of
+  hanging until a timeout. DI stops only the servers it started.
+- **Approval inline in the chat**, with the exact command or path. Allow once,
+  allow for the session, or deny. Deleting and moving always ask.
+- Commands and file access are confined to the workspace. Git is read-only.
+- Works in any project; the engine is bundled, so nothing else is needed.
+
 ## 0.2.0
 
 - Snippets for `.niral` and `.nrs` — component scaffolds, `load`, RPCs, runes,
