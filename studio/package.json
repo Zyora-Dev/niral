@@ -3,7 +3,7 @@
   "version": "0.1.0",
   "private": true,
   "type": "module",
-  "description": "Optional local browser workspace for Niral projects",
+  "description": "Niral Studio \u2014 a local browser workspace with an agentic AI coding assistant: editor, terminals, Git, live preview and Niral DI built in.",
   "bin": {
     "niral-studio": "./cli.js"
   },
@@ -21,7 +21,9 @@
   "files": [
     "*.js",
     "public",
-    "README.md"
+    "client",
+    "README.md",
+    "LICENSE"
   ],
   "dependencies": {
     "@aws-sdk/client-bedrock": "^3.1169.0",
@@ -36,7 +38,7 @@
     "lucide-react": "^1.72.0",
     "lucide-static": "^0.468.0",
     "monaco-editor": "^0.57.0",
-    "niral": "^0.1.7",
+    "niral": "^0.2.0",
     "node-pty": "^1.1.0",
     "radix-ui": "^1.8.1",
     "react": "^19.3.1",
@@ -60,5 +62,29 @@
   },
   "allowScripts": {
     "node-pty@1.1.0": true
+  },
+  "license": "MIT",
+  "keywords": [
+    "ide",
+    "browser-ide",
+    "workspace",
+    "ai",
+    "agent",
+    "agentic-ai",
+    "ai-coding-assistant",
+    "coding-assistant",
+    "web-ide",
+    "terminal",
+    "niral",
+    "developer-tools"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Zyora-Dev/niral.git",
+    "directory": "studio"
+  },
+  "homepage": "https://niral.site/studio",
+  "bugs": {
+    "url": "https://github.com/Zyora-Dev/niral/issues"
   }
 }
