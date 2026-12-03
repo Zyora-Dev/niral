@@ -2351,18 +2351,12 @@ Niral Studio is an optional local workspace for Niral projects: a dashboard that
 runs them, a browser IDE, and [DI](/di) built in. It binds to \`127.0.0.1\`,
 requires no account and sends no telemetry.
 
-Studio is a development milestone distributed through the repository, not a
-published npm package. Node.js 22 or newer is required.
+Studio is early and will change. Node.js 22 or newer is required.
 
 ## Run it
 
 \`\`\`sh
-git clone https://github.com/Zyora-Dev/niral.git
-cd niral
-npm --prefix studio install
-npm --prefix studio run postinstall
-npm --prefix studio run build:ui
-node studio/cli.js
+npx niral-studio
 \`\`\`
 
 Studio opens your browser on \`127.0.0.1:5188\` and prints the URL. The first
@@ -2370,10 +2364,10 @@ launch includes a one-time setup token in the URL fragment: keep that link
 private, create an administrator with a password of at least 12 characters, then
 use the dashboard. Later launches show the login page.
 
-For a local command, install it globally after the steps above:
+Install it globally to keep the command around:
 
 \`\`\`sh
-npm install --global ./studio
+npm install -g niral-studio
 niral-studio --port 5200 --no-open
 niral-studio --data-dir /absolute/private/directory
 \`\`\`

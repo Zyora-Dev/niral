@@ -3,9 +3,24 @@
 An optional, local browser workspace for Niral projects. This is the first
 development milestone, not a published npm release. Node.js 22 or newer is required.
 
+## Install
+
+```sh
+npx niral-studio
+```
+
+Or keep the command around:
+
+```sh
+npm install -g niral-studio
+niral-studio
+```
+
+Studio needs Node.js 22 or newer.
+
 ## Run From This Repository
 
-From the repository root:
+Only for working on Studio itself. From the repository root:
 
 ```sh
 npm --prefix studio install
@@ -35,7 +50,7 @@ Tests and packaging rebuild these assets automatically.
 For a local CLI installation, after installing the dependencies above:
 
 ```sh
-npm install --global ./studio
+npm install -g niral-studio
 niral-studio
 ```
 

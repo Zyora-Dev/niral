@@ -6,7 +6,7 @@
   const description = "A coding workspace in your browser, running on your own machine: editor, terminals, Git, a live preview and the Niral DI agent built in. Nothing is uploaded."
   const icons = "https://cdn.jsdelivr.net/npm/lucide-static@0.468.0/icons/"
   let copyStatus = $state("")
-  const install = "git clone https://github.com/Zyora-Dev/niral.git\ncd niral\nnpm --prefix studio install\nnpm --prefix studio run postinstall\nnpm --prefix studio run build:ui\nnode studio/cli.js"
+  const install = "npx niral-studio"
   const surfaces = [
     { icon: "layout-grid", name: "Project dashboard", text: "Create a project or open an existing folder containing routes/. Run, stop and restart it on a remembered port, with live logs. Projects left running resume when Studio next opens." },
     { icon: "code-xml", name: "Browser IDE", text: "Monaco with the Niral language server: completion, hover, diagnostics and go-to-definition for .niral and .nrs. Quick Open, command palette, workspace search and local file history." },
@@ -31,7 +31,7 @@
     { name: "It is not a sandbox", text: "Running a project loads its .env and executes its code with your own account's privileges. Only open and run projects you trust." },
     { name: "It is not multi-user", text: "One administrator, one machine, loopback only. Session scoping is not isolation: every session runs as the same OS user." },
     { name: "Credentials are local and plaintext", text: "Provider keys live in Studio's private data directory with owner-only permissions. That is not an encrypted vault or an OS keychain." },
-    { name: "It is a development milestone", text: "Studio is distributed through the repository, not published to npm. Expect it to change." }
+    { name: "It is a development milestone", text: "Studio is early. It is published as niral-studio, and expect it to change." }
   ]
   async function copyInstall() {
     try {
@@ -88,7 +88,7 @@
     </section>
 
     <section class="band" id="install" aria-labelledby="install-title"><div class="wrap section">
-      <div class="section-heading"><p class="eyebrow">02 / RUN IT</p><h2 id="install-title">Clone, build once, open.</h2><p>Studio is a development milestone distributed through the repository, not a published npm package. Node.js 22 or newer is required.</p></div>
+      <div class="section-heading"><p class="eyebrow">02 / RUN IT</p><h2 id="install-title">One command, then open.</h2><p>Studio is early and will change. Node.js 22 or newer is required; nothing else to install.</p></div>
       <figure class="terminal">
         <figcaption><span><img src={icons + "terminal.svg"} alt="" width="16" height="16" /> From a directory of your choosing</span><button type="button" class="copy" onclick={() => copyInstall()}><img src={icons + "copy.svg"} alt="" width="15" height="15" /> Copy</button></figcaption>
         <pre><code>{install}</code></pre>
@@ -96,7 +96,7 @@
       <p class="status" role="status">{copyStatus}</p>
       <div class="after">
         <article><h3>First launch</h3><p>Studio opens your browser on 127.0.0.1:5188 and prints the URL. That first link carries a one-time setup token: keep it private, create an administrator with a password of at least 12 characters, then use the dashboard.</p></article>
-        <article><h3>Afterwards</h3><p>Later launches show the login page. <code>niral-studio --port 5200</code>, <code>--data-dir</code> and <code>--no-open</code> are available after <code>npm install --global ./studio</code>. Forgot the password? <code>niral-studio reset-password</code> keeps the username and your data.</p></article>
+        <article><h3>Afterwards</h3><p>Later launches show the login page. <code>niral-studio --port 5200</code>, <code>--data-dir</code> and <code>--no-open</code> are available once it is installed with <code>npm install -g niral-studio</code>. Forgot the password? <code>niral-studio reset-password</code> keeps the username and your data.</p></article>
       </div>
     </div></section>
 

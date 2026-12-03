@@ -18,7 +18,7 @@ Written from scratch at [ZyoraLabs](https://zyoralabs.com) — not a fork, not a
 | --- | --- | --- |
 | **Niral** | Compiler-first full-stack framework. Components, routing, SSR, auth, jobs, realtime. | `npx create-niral my-app` |
 | **Niral DI** | A coding agent that runs on your own model and key. 21 tools, every change asks first. | `npm i -g niral-di` |
-| **Niral Studio** | The same agent in a local browser workspace, with an editor, terminals and a live preview. | [`studio/`](studio/) |
+| **Niral Studio** | The same agent in a local browser workspace, with an editor, terminals and a live preview. | `npx niral-studio` |
 
 Each works on its own. DI works in any project, Niral or not.
 
@@ -111,7 +111,9 @@ and in Studio. [Full documentation](https://niral.site/docs/niral-di).
 The same agent in a local browser workspace: file tree, editor, terminals, Git,
 and a live preview. Nothing is uploaded; it runs on your machine.
 
-Run it from [`studio/`](studio/); it is not yet published to npm.
+```sh
+npx niral-studio
+```
 
 ---
 
