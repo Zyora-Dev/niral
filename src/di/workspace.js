@@ -33,6 +33,7 @@ async function optional(specifier, pick) {
   return loaded.get(specifier);
 }
 const loadCompiler = () => optional("../compiler/codegen.js", module => module.compileClient);
+const loadAutofix = () => optional("./autofix.js", module => module.autofix);
 const loadNiralScript = () => optional("../../niralscript/compile.js", module => module.compileNiralScript);
 const loadStripTypes = () => optional("../compiler/typescript.js", module => module.stripTypes);
 
@@ -337,6 +338,22 @@ export function createWorkspaceTools({ root, home, readOnly = false }) {
       } else parseModule(current.content);
       return { path, checked: true, ok: true };
     } catch (error) {
+      // Most of what a component compiler rejects is a missing closer, and
+      // the error already says which construct was left open. Where that has
+      // one answer, the repair is worked out and verified by recompiling, so
+      // the suggestion is known to compile rather than hoped to. It is
+      // offered, never applied: writing the file is the caller's decision.
+      let repair = null;
+      if (extension === ".niral") {
+        const compile = await loadCompiler();
+        const fix = compile ? await loadAutofix() : null;
+        if (fix) {
+          try {
+            const result = fix(current.content, path, (text, options) => compile(text, { ...options, runtime: "niral" }));
+            if (result.fixed) repair = { source: result.source, applied: result.applied.map(step => ({ code: step.code, why: step.why })) };
+          } catch { /* a repair that throws is simply not offered */ }
+        }
+      }
       return {
         path, checked: true, ok: false,
         error: {
@@ -345,6 +362,7 @@ export function createWorkspaceTools({ root, home, readOnly = false }) {
           line: Number.isInteger(error?.line) ? error.line : null,
           column: Number.isInteger(error?.col) ? error.col : null,
         },
+        ...(repair ? { repair } : {}),
       };
     }
   }));
