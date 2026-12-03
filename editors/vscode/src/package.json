@@ -3,7 +3,7 @@
   "displayName": "Niral DI",
   "description": "A coding agent in your sidebar, running on a model you choose. Reads your project, edits it, verifies its own work, and asks before every change. Plus language support for Niral and NiralScript.",
   "icon": "icon.png",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "ZyoraLabs",
   "license": "MIT",
   "homepage": "https://niral.site/di",
@@ -162,6 +162,6 @@
     }
   },
   "dependencies": {
-    "niral-di": "^0.1.7"
+    "niral-di": "^0.1.8"
   }
 }

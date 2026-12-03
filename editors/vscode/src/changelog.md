@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.1
+
+- A provider error now says what was rejected. Azure returning
+  `DeploymentNotFound` reads as that, rather than "check endpoint, model,
+  authentication and quota".
+- The model picker can forget a remembered name, so a typo does not stay in
+  the list. Entering a new model starts from an empty box.
+
 ## 0.1.0
 
 Niral DI: a coding agent in the sidebar, running on a model you choose.
