@@ -165,6 +165,11 @@ MIT licensed. NiralScript is Apache-2.0.
 
 <div align="center">
 
+Niral is free and MIT licensed. If it saves you time, you can
+[sponsor its development](https://github.com/sponsors/Zyora-Dev).
+
+[![Sponsor](https://img.shields.io/github/sponsors/Zyora-Dev?label=Sponsor&logo=GitHub&color=f2b544)](https://github.com/sponsors/Zyora-Dev)
+
 நிரல் — "program" in Tamil · Built in India · [ZyoraLabs](https://zyoralabs.com)
 
 </div>
