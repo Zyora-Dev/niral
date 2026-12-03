@@ -55,6 +55,22 @@ export async function load() {
 The `<server>` block never reaches the browser. Exported functions become RPCs
 callable by name from client code.
 
+### Secrets can't reach the browser, and can't be forgotten
+
+Client code that touches `process.env` is a compile error, not a warning —
+the build fails rather than shipping your keys to every visitor.
+
+Because of that boundary, every secret an app uses is named somewhere the
+compiler can see. `niral doctor` reads them out of your source and tells you
+which are missing, before you deploy instead of after:
+
+```text
+✗ 3 required environment variables not set
+    SESSION_SECRET, SMTP_PASSWORD, STRIPE_SECRET_KEY — set them before starting
+```
+
+Names only, never values. Nothing is declared by hand.
+
 ### Measured, not marketed
 
 Each framework serves the same 1000-row page from its own production server,

@@ -2878,9 +2878,30 @@ test("home renders and the server answers", async () => {
 
 One command that checks the things that actually go wrong: Node version,
 broken \`hooks.js\`/\`jobs.js\` (a syntax error there breaks every request),
-missing declared env vars, \`.gitignore\` covering env files, \`NIRAL_SECRET\`,
-\`data/\` writability, pending migrations, and whether a production release
-exists. ✓ / ! / ✗ lines — exits 1 only on hard failures.
+\`.gitignore\` covering env files, \`NIRAL_SECRET\`, \`data/\` writability,
+pending migrations, and whether a production release exists. ✓ / ! / ✗ lines —
+exits 1 only on hard failures.
+
+### The secrets your app needs
+
+Doctor reads your source and reports every environment variable the
+application asks for, and which of them are not set:
+
+\`\`\`text
+✗ 3 required environment variables not set
+    SESSION_SECRET, SMTP_PASSWORD, STRIPE_SECRET_KEY — set them before starting
+\`\`\`
+
+It finds them because the compiler already refuses to let client code read
+\`process.env\` (NIRAL044), so every secret is named somewhere the build can
+see: \`env("KEY")\` in a \`<server>\` block, or \`process.env.KEY\` in a
+server-only module. Nothing is declared by hand.
+
+Names only — never values. Knowing an app wants \`STRIPE_KEY\` is useful;
+printing it into a terminal, a CI log or a screenshot is a leak. A variable
+read by a computed name, such as \`process.env[key]\`, cannot be resolved
+before the app runs, so it is counted and reported as unresolvable rather
+than quietly missed.
 
 ## Migrations — niral migrate
 
