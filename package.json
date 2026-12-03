@@ -1,7 +1,7 @@
 {
   "name": "niral",
-  "version": "0.1.9",
-  "description": "Niral (\u0ba8\u0bbf\u0bb0\u0bb2\u0bcd) \u2014 the zero-dependency full-stack web framework by ZyoraLabs.",
+  "version": "0.2.0",
+  "description": "Niral (நிரல்) — the zero-dependency full-stack web framework by ZyoraLabs.",
   "keywords": [
     "framework",
     "fullstack",
