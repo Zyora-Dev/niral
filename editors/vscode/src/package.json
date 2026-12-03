@@ -1,7 +1,7 @@
 {
   "name": "niral-di",
   "displayName": "Niral DI",
-  "description": "A coding agent in your sidebar, running on a model you choose. Reads your project, edits it, verifies its own work, and asks before every change. Plus language support for Niral and NiralScript.",
+  "description": "Niral DI \u2014 Developer Intelligence: an agentic AI coding assistant in your sidebar, running on the model and key you choose. Reads your project, edits it, verifies its own work, and asks before every change.",
   "icon": "icon.png",
   "version": "0.1.1",
   "publisher": "ZyoraLabs",
@@ -28,15 +28,21 @@
   "keywords": [
     "ai",
     "agent",
+    "ai agent",
+    "agentic ai",
+    "agentic coding",
+    "ai coding assistant",
     "coding assistant",
+    "ai code assistant",
+    "code generation",
     "chat",
     "copilot alternative",
+    "cursor alternative",
     "openai",
     "claude",
     "azure openai",
-    "niral",
-    "niralscript",
-    "nrs"
+    "developer intelligence",
+    "niral"
   ],
   "galleryBanner": {
     "color": "#120A24",
