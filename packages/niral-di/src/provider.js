@@ -380,8 +380,24 @@ export function createProvider({
         throw new Error("DI: provider connection failed (redirects are blocked)");
       }
       if (!response.ok) {
+        // A 4xx is a mistake in the request, and the provider says which one.
+        // Without it the user is left guessing between endpoint, deployment
+        // name, API version and protocol. Only the provider's own error code
+        // and message are taken, never the body wholesale: an error response
+        // can echo the prompt back, and that is the user's content.
+        let detail = "";
+        if (response.status >= 400 && response.status < 500) {
+          try {
+            const body = await response.json();
+            const reported = body?.error ?? body;
+            const code = typeof reported?.code === "string" ? reported.code : "";
+            const message = typeof reported?.message === "string" ? reported.message : "";
+            const text = [code, message].filter(Boolean).join(": ").slice(0, 300);
+            if (text) detail = ` — ${text}`;
+          } catch { /* a provider that does not explain itself is ordinary */ }
+        }
         await response.body?.cancel().catch(() => {});
-        throw new Error(`DI: provider HTTP ${response.status}; check endpoint, model, authentication and quota`);
+        throw new Error(`DI: provider HTTP ${response.status}${detail || "; check endpoint, model, authentication and quota"}`);
       }
       let data;
       try {

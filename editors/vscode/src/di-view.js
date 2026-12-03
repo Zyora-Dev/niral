@@ -97,13 +97,35 @@ class DIViewProvider {
     if (!config.get("baseURL")) { await vscode.commands.executeCommand("niral.di.configure"); this.postStatus(); return; }
     const recent = config.get("recentModels") || [];
     const current = config.get("model") || "";
+    // The × removes a remembered name without selecting it, so a typo does
+    // not sit in the list forever.
+    const remove = { iconPath: new vscode.ThemeIcon("close"), tooltip: "Forget this model" };
     const items = [
-      ...recent.filter(name => name !== current).map(name => ({ label: name, description: "recent" })),
+      ...recent.filter(name => name !== current).map(name => ({ label: name, description: "recent", buttons: [remove] })),
       { label: "$(edit) Enter a model name…", alwaysShow: true },
       { label: "$(gear) Reconfigure provider…", alwaysShow: true },
     ];
     if (current) items.unshift({ label: current, description: "current", picked: true });
-    const choice = await vscode.window.showQuickPick(items, { title: "Niral DI — model", placeHolder: current || "Choose a model" });
+
+    const choice = await new Promise(resolve => {
+      const pick = vscode.window.createQuickPick();
+      pick.title = "Niral DI — model";
+      pick.placeholder = current || "Choose a model";
+      pick.items = items;
+      let settled = false;
+      const close = value => { if (settled) return; settled = true; pick.hide(); resolve(value); };
+      pick.onDidTriggerItemButton(async event => {
+        const name = event.item.label;
+        const kept = (vscode.workspace.getConfiguration("niral.di").get("recentModels") || []).filter(x => x !== name);
+        await vscode.workspace.getConfiguration("niral.di").update("recentModels", kept, vscode.ConfigurationTarget.Global);
+        // Drop the row in place: reopening the picker to redraw it would lose
+        // the user's position in a list they are still reading.
+        pick.items = pick.items.filter(item => item.label !== name);
+      });
+      pick.onDidAccept(() => close(pick.selectedItems[0]));
+      pick.onDidHide(() => close(undefined));
+      pick.show();
+    });
     if (!choice) return;
     if (choice.label.includes("Reconfigure provider")) { await vscode.commands.executeCommand("niral.di.configure"); this.postStatus(); return; }
 
@@ -111,8 +133,10 @@ class DIViewProvider {
     if (choice.label.includes("Enter a model name")) {
       const entered = await vscode.window.showInputBox({
         title: "Model or deployment",
-        prompt: "The exact name. Nothing is substituted for you.",
-        value: current, ignoreFocusOut: true,
+        prompt: "The exact name, as your provider spells it. Nothing is substituted for you.",
+        // Empty: this is for adding a model, and prefilling the current one
+        // means editing a name rather than typing a new one.
+        value: "", ignoreFocusOut: true,
         validateInput: value => (value?.trim() ? null : "A model name is required."),
       });
       if (!entered) return;
