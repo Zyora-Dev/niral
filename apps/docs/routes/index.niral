@@ -97,8 +97,8 @@
       <div class="opening-inner frame">
         <img class="opening-art" src="/n.png" alt="" width="620" height="620" />
         <a class="release-link" href="/changelog"><span class="release-dot"></span> Built independently. Built to ship. <img src={(icons) + "arrow-right.svg"} alt="" width="16" height="16" /></a>
-        <h1 id="page-title">The Niral<br /><span>web framework.</span></h1>
-        <p class="opening-copy">From the first line to the full stack.<br />A compiler, a server, and everything in between.<br /><strong>Zero runtime dependencies.</strong></p>
+        <h1 id="page-title">A framework,<br />an agent,<br /><span>a workspace.</span></h1>
+        <p class="opening-copy">Build the application. Work on it with an agent that<br />runs on your own model. See it all in the browser.<br /><strong>Written from scratch. No dependencies.</strong></p>
         <div class="opening-actions"><a class="button button-gold" href="/docs/getting-started">Start building <img src={(icons) + "arrow-up-right.svg"} alt="" width="18" height="18" /></a><a class="button button-outline" href="#playground">See it in action <img src={(icons) + "arrow-down.svg"} alt="" width="18" height="18" /></a></div>
         <div class="install-line"><span class="terminal-prompt" aria-hidden="true">$</span><code>{install}</code><button class="icon-button" on:click={() => copyText(install, "install")} aria-label={copied === "install" ? "Command copied" : "Copy install command"} title={copied === "install" ? "Copied" : "Copy command"}><img src={(icons) + (copied === 'install' ? 'check' : 'copy') + ".svg"} alt="" width="16" height="16" /></button><span class="node-label">Node.js 22+</span></div>
       </div>
@@ -107,6 +107,33 @@
         <div><span class="stage-number">02</span><span><b>Let the compiler work</b><small>Direct DOM + server-rendered HTML</small></span><img src={(icons) + "workflow.svg"} alt="" width="22" height="22" /></div>
         <div><span class="stage-number">03</span><span><b>Run it on your terms</b><small>One process. Your infrastructure.</small></span><img src={(icons) + "server.svg"} alt="" width="22" height="22" /></div>
       </div>
+    </section>
+    <section class="section frame products-section" id="products" aria-labelledby="products-title">
+      <div class="section-top"><div><p class="overline">Three parts, one stack</p><h2 id="products-title">Each works on its own.<br />Together they compound.</h2></div><p>Use the framework without the agent.<br />Use the agent without the framework.<br class="desktop-break" /> Nothing here requires the rest.</p></div>
+      <div class="product-grid">
+        <a class="product-card" href="/docs/getting-started">
+          <span class="product-kind">Framework</span>
+          <h3>Niral</h3>
+          <p>Components, routing, server-rendering, auth, jobs and realtime. The compiler does the work once, at build time, so the browser does less.</p>
+          <code>npx create-niral my-app</code>
+          <span class="product-go">Start building <img src={(icons) + "arrow-up-right.svg"} alt="" width="15" height="15" /></span>
+        </a>
+        <a class="product-card product-card-lead" href="/di">
+          <span class="product-kind">Coding agent</span>
+          <h3>Niral DI</h3>
+          <p>Reads your project, edits it, and checks its own work. Runs on the model and key you choose — no account, no middleman. Every change asks first.</p>
+          <code>npm install -g niral-di</code>
+          <span class="product-go">How DI works <img src={(icons) + "arrow-up-right.svg"} alt="" width="15" height="15" /></span>
+        </a>
+        <a class="product-card" href="/studio">
+          <span class="product-kind">Workspace</span>
+          <h3>Niral Studio</h3>
+          <p>The same agent in a local browser workspace: editor, terminals, Git and a live preview. Your machine, your files — nothing is uploaded.</p>
+          <code>a browser tab, no install</code>
+          <span class="product-go">See Studio <img src={(icons) + "arrow-up-right.svg"} alt="" width="15" height="15" /></span>
+        </a>
+      </div>
+      <p class="product-note">DI works in any project — JavaScript, TypeScript, Python, Go — whether or not it uses Niral. <a class="inline-link" href="/niralscript">NiralScript</a> is the experimental language behind <code>.nrs</code> files, usable on its own.</p>
     </section>
     <section class="section frame playground-section" id="playground" aria-labelledby="playground-title">
       <div class="section-top"><div><p class="overline">Small by design</p><h2 id="playground-title">A little code.<br />A lot of possibility.</h2></div><p>Familiar syntax. Fine-grained reactivity.<br />No virtual DOM standing between<br class="desktop-break" /> your idea and the browser.</p></div>
@@ -171,6 +198,28 @@
   code, pre { font-family: "Geist Mono", monospace; }
   .frame { width: min(1240px, calc(100% - 80px)); margin-inline: auto; }
   .section { padding-block: 104px; scroll-margin-top: 72px; }
+  /* Three products, read at a glance. The middle card leads because the agent
+     is the easiest thing to understand without already knowing the framework. */
+  .product-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+  .product-card {
+    display: flex; flex-direction: column; gap: 12px;
+    padding: 28px 26px 24px; border-radius: 16px; text-decoration: none;
+    border: 1px solid #4d3875; background: linear-gradient(135deg, #311c59, #22123f);
+    transition: border-color .2s ease, transform .2s ease;
+  }
+  .product-card:hover { border-color: var(--gold); transform: translateY(-2px); }
+  .product-card-lead { border-color: #8a6bbd; }
+  .product-kind { color: var(--gold); font: 11px/1 "Geist Mono", monospace; letter-spacing: .08em; text-transform: uppercase; }
+  .product-card h3 { font-size: 22px; font-weight: 550; margin: 0; }
+  .product-card p { font-size: 14.5px; line-height: 1.6; opacity: .78; margin: 0; flex: 1; }
+  .product-card code {
+    display: block; padding: 9px 11px; border-radius: 8px; font-size: 12.5px;
+    background: #00000033; overflow-x: auto; white-space: nowrap;
+  }
+  .product-go { display: inline-flex; align-items: center; gap: 6px; color: var(--gold); font-size: 13.5px; font-weight: 500; }
+  .product-note { margin: 26px 0 0; font-size: 14px; line-height: 1.65; opacity: .72; max-width: 760px; }
+  .product-note code { font-size: 13px; padding: 1px 5px; border-radius: 4px; background: #00000033; }
+  @media (max-width: 900px) { .product-grid { grid-template-columns: 1fr; } }
   .section-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 48px; margin-bottom: 44px; }
   .section-top > p { max-width: 390px; color: #ededee; font-size: 15px; line-height: 1.8; padding-bottom: 4px; }
   .overline { display: flex; align-items: center; gap: 10px; color: var(--gold); font: 12px/1.5 "Geist Mono", monospace; margin-bottom: 18px; }

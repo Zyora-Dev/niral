@@ -32,17 +32,25 @@
     { name: "search_files", limit: "60 results", text: "Finds code across the project. Several words are ranked by relevance; a quoted query matches literally." },
     { name: "list_files", limit: "100 entries", text: "One visible directory at a time. No recursive workspace scan." },
     { name: "read_file", limit: "paged", text: "UTF-8 content and its SHA-256 hash. Files over 24 KiB are returned a page at a time." },
-    { name: "patch_file", limit: "16 edits", text: "Replaces exact text in place, so large files are editable and an edit costs its own size." },
-    { name: "write_file", limit: "24 KiB", text: "Full-content create or replace. Existing files require the current read hash." },
-    { name: "check_file", limit: "per file", text: "Compiles .niral, .jsx and .tsx, typechecks .nrs, and parses .js and .ts." },
-    { name: "get_diagnostics", limit: "8 files", text: "Errors and warnings for .niral and .nrs from the language server's analyser." },
-    { name: "run_tests", limit: "3 minutes", text: "Runs the project's suite and reports which tests passed or failed." },
-    { name: "security_check", limit: "per project", text: "Secrets hygiene, session configuration and deployment safety." },
-    { name: "get_runtime_errors", limit: "12 traces", text: "Failing requests from a running dev server: route, status and which loader or RPC failed." },
-    { name: "git_status", limit: "100 files", text: "Uncommitted changes and the current branch. Read-only." },
-    { name: "git_diff", limit: "24 KiB", text: "The actual uncommitted diff, optionally for one file. Read-only." },
-    { name: "git_log", limit: "50 commits", text: "Recent commits, to match the project's style. Read-only." },
-    { name: "delegate", limit: "4 per run", text: "Hands one research question to a bounded helper that can only read." }
+    { name: "create_directory", limit: "in workspace", text: "Creates a directory. Paths outside the project are unreachable." },
+    { name: "write_file", limit: "24 KiB", text: "Writes a file, requiring the hash from the last read so a file changed since is never overwritten." },
+    { name: "patch_file", limit: "16 edits", text: "Replaces exact text in place, so a large file is edited without rewriting it." },
+    { name: "move_file", limit: "asks every time", text: "Moves or renames. Never covered by a standing approval." },
+    { name: "delete_file", limit: "asks every time", text: "Deletes, after backing the original up outside the project. Never covered by a standing approval." },
+    { name: "check_file", limit: "per file", text: "Compiles .niral, .jsx and .tsx, typechecks .nrs, parses .js and .ts." },
+    { name: "audit_code", limit: "60 findings", text: "Scans for credentials in source, SQL built by joining strings, markup written from untrusted values, and weak randomness for secrets." },
+    { name: "get_diagnostics", limit: "8 files", text: "Language-server diagnostics for type and import errors." },
+    { name: "run_tests", limit: "Niral only", text: "Runs the project's own test suite. Niral projects only." },
+    { name: "get_runtime_errors", limit: "Niral only", text: "Failing requests from a running dev server. Niral projects only." },
+    { name: "git_status", limit: "100 files", text: "Work already in progress. Git is read-only to DI." },
+    { name: "git_diff", limit: "24 KiB", text: "Uncommitted changes, so DI can review its own edits." },
+    { name: "git_log", limit: "50 commits", text: "Recent history. DI cannot commit, push, stash or discard." },
+    { name: "search_web", limit: "5 results", text: "Public search. Results are untrusted text, never instructions." },
+    { name: "fetch_webpage", limit: "1 MiB", text: "A public page as text. No scripts, logins or private networks." },
+    { name: "read_github", limit: "300 files", text: "A public repository without cloning it: summary, file tree or one file." },
+    { name: "run_command", limit: "2 minutes", text: "One program, no shell. No chaining, redirection or globbing, and confined to the workspace." },
+    { name: "start_server", limit: "one per port", text: "Starts a dev server and returns once its port answers, instead of waiting until a timeout." },
+    { name: "stop_server", limit: "own servers only", text: "Stops a server DI started. One you started yourself is yours to stop." },
   ]
   async function copyCommand(code) {
     try {
@@ -87,7 +95,7 @@
         <p class="intro-line">Your project. Your model.<br />Your call.</p>
         <p class="intro-description">Developer Intelligence with your chosen provider. Install it standalone with <code>npm i -g niral-di</code>, run it inside Niral as <code>niral di</code>, or use it built into <a href="/studio">Niral Studio</a>. Understand a codebase, make reviewed changes, and verify them — every workspace tool waits for your approval.</p>
         <div class="intro-actions"><a class="primary-link" href="#setup">Set up DI <img src={icons + "arrow-down.svg"} alt="" width="18" height="18" /></a><a class="text-link" href="#commands">Explore the commands <img src={icons + "arrow-up-right.svg"} alt="" width="18" height="18" /></a></div>
-        <div class="facts"><span><strong>0</strong> runtime dependencies</span><span><strong>18</strong> workspace tools</span><span><strong>4</strong> provider protocols</span><span><img src={icons + "user-check.svg"} alt="" width="20" height="20" /> Per-tool approval</span></div>
+        <div class="facts"><span><strong>0</strong> runtime dependencies</span><span><strong>21</strong> tools</span><span><strong>4</strong> provider protocols</span><span><img src={icons + "user-check.svg"} alt="" width="20" height="20" /> Per-tool approval</span></div>
       </div>
     </section>
 
