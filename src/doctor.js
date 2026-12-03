@@ -100,6 +100,29 @@ export async function runDoctor({ root, security = false } = {}) {
     add("warn", "dist/ exists but no current release", "run `niral build`");
   }
 
+  // The secrets this app asks for, and whether they are here. The compiler
+  // already refuses to let client code read process.env, so every secret is
+  // named somewhere the build can see — which makes "it worked locally" a
+  // question answerable before deploying rather than after.
+  try {
+    const { collectSecrets } = await import("./secrets.js");
+    const found = collectSecrets(root);
+    if (found.secrets.length === 0) {
+      add("ok", "no environment variables required");
+    } else if (found.missing.length === 0) {
+      add("ok", `${found.secrets.length} environment variable${found.secrets.length === 1 ? "" : "s"} required, all set`);
+    } else {
+      // Names only. Knowing the app wants STRIPE_KEY is useful; printing its
+      // value into a terminal, a CI log or a screenshot is a leak.
+      add("fail", `${found.missing.length} required environment variable${found.missing.length === 1 ? "" : "s"} not set`,
+        `${found.missing.join(", ")} — set ${found.missing.length === 1 ? "it" : "them"} before starting`);
+    }
+    if (found.dynamic > 0) {
+      add("warn", `${found.dynamic} environment variable${found.dynamic === 1 ? "" : "s"} read by a computed name`,
+        "those cannot be checked ahead of time; a missing one will surface at runtime");
+    }
+  } catch { /* a project that cannot be scanned is not a failing doctor run */ }
+
   // deeper security audit — `niral doctor --security`
   if (security) {
     // Shield on?
