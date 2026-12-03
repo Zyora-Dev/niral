@@ -2,8 +2,8 @@
   import SiteHeader from "../components/SiteHeader.niral"
   import SiteFooter from "../components/SiteFooter.niral"
   import Seo from "../components/Seo.niral"
-  const seoTitle = "Niral DI | Developer Intelligence in Your Terminal"
-  const description = "Explore Niral DI, the developer intelligence CLI. Choose your AI provider and model, understand code and review workspace changes with per-tool approval."
+  const seoTitle = "Niral DI | AI Coding Agent for Your Terminal and VS Code"
+  const description = "An AI coding agent that runs on the model and API key you choose: no account, no middleman. Reads your project, edits it, verifies its own work, and asks before every change. Works in any project, with or without Niral."
   const icons = "https://cdn.jsdelivr.net/npm/lucide-static@0.468.0/icons/"
   let selectedProvider = $state("openai")
   let copyStatus = $state("")
@@ -63,22 +63,22 @@
 </script>
 
 <head>
-  <title>Niral DI | Developer Intelligence in Your Terminal</title>
-  <meta name="description" content="Explore Niral DI, the developer intelligence CLI. Choose your AI provider and model, understand code and review workspace changes with per-tool approval." />
+  <title>Niral DI | AI Coding Agent for Your Terminal and VS Code</title>
+  <meta name="description" content="An AI coding agent that runs on the model and API key you choose: no account, no middleman. Reads your project, edits it, verifies its own work, and asks before every change. Works in any project, with or without Niral." />
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <meta name="theme-color" content="#15092a" />
   <link rel="canonical" href="https://niral.site/di" />
   <link rel="icon" href="/favicon.png" type="image/png" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Niral" />
-  <meta property="og:title" content="Niral DI | Developer Intelligence in Your Terminal" />
-  <meta property="og:description" content="Explore Niral DI, the developer intelligence CLI. Choose your AI provider and model, understand code and review workspace changes with per-tool approval." />
+  <meta property="og:title" content="Niral DI | AI Coding Agent for Your Terminal and VS Code" />
+  <meta property="og:description" content="An AI coding agent that runs on the model and API key you choose: no account, no middleman. Reads your project, edits it, verifies its own work, and asks before every change. Works in any project, with or without Niral." />
   <meta property="og:url" content="https://niral.site/di" />
   <meta property="og:image" content="https://niral.site/n.png" />
   <meta property="og:image:alt" content="Niral web framework logo" />
   <meta name="twitter:card" content="summary" />
-  <meta name="twitter:title" content="Niral DI | Developer Intelligence in Your Terminal" />
-  <meta name="twitter:description" content="Explore Niral DI, the developer intelligence CLI. Choose your AI provider and model, understand code and review workspace changes with per-tool approval." />
+  <meta name="twitter:title" content="Niral DI | AI Coding Agent for Your Terminal and VS Code" />
+  <meta name="twitter:description" content="An AI coding agent that runs on the model and API key you choose: no account, no middleman. Reads your project, edits it, verifies its own work, and asks before every change. Works in any project, with or without Niral." />
   <meta name="twitter:image" content="https://niral.site/n.png" />
   <meta name="twitter:image:alt" content="Niral web framework logo" />
 </head>

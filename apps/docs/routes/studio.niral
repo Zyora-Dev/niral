@@ -2,8 +2,8 @@
   import SiteHeader from "../components/SiteHeader.niral"
   import SiteFooter from "../components/SiteFooter.niral"
   import Seo from "../components/Seo.niral"
-  const seoTitle = "Niral Studio | Local Browser Workspace for Niral Projects"
-  const description = "Run Niral Studio locally: a project dashboard, browser IDE with Monaco, terminals, Git and the Niral language server, plus DI built in. Everything stays on your machine."
+  const seoTitle = "Niral Studio | Local Browser Workspace with an AI Coding Agent"
+  const description = "A coding workspace in your browser, running on your own machine: editor, terminals, Git, a live preview and the Niral DI agent built in. Nothing is uploaded."
   const icons = "https://cdn.jsdelivr.net/npm/lucide-static@0.468.0/icons/"
   let copyStatus = $state("")
   const install = "git clone https://github.com/Zyora-Dev/niral.git\ncd niral\nnpm --prefix studio install\nnpm --prefix studio run postinstall\nnpm --prefix studio run build:ui\nnode studio/cli.js"
@@ -44,22 +44,22 @@
 </script>
 
 <head>
-  <title>Niral Studio | Local Browser Workspace for Niral Projects</title>
-  <meta name="description" content="Run Niral Studio locally: a project dashboard, browser IDE with Monaco, terminals, Git and the Niral language server, plus DI built in. Everything stays on your machine." />
+  <title>Niral Studio | Local Browser Workspace with an AI Coding Agent</title>
+  <meta name="description" content="A coding workspace in your browser, running on your own machine: editor, terminals, Git, a live preview and the Niral DI agent built in. Nothing is uploaded." />
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <meta name="theme-color" content="#15092a" />
   <link rel="canonical" href="https://niral.site/studio" />
   <link rel="icon" href="/favicon.png" type="image/png" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Niral" />
-  <meta property="og:title" content="Niral Studio | Local Browser Workspace for Niral Projects" />
-  <meta property="og:description" content="Run Niral Studio locally: a project dashboard, browser IDE with Monaco, terminals, Git and the Niral language server, plus DI built in. Everything stays on your machine." />
+  <meta property="og:title" content="Niral Studio | Local Browser Workspace with an AI Coding Agent" />
+  <meta property="og:description" content="A coding workspace in your browser, running on your own machine: editor, terminals, Git, a live preview and the Niral DI agent built in. Nothing is uploaded." />
   <meta property="og:url" content="https://niral.site/studio" />
   <meta property="og:image" content="https://niral.site/n.png" />
   <meta property="og:image:alt" content="Niral web framework logo" />
   <meta name="twitter:card" content="summary" />
-  <meta name="twitter:title" content="Niral Studio | Local Browser Workspace for Niral Projects" />
-  <meta name="twitter:description" content="Run Niral Studio locally: a project dashboard, browser IDE with Monaco, terminals, Git and the Niral language server, plus DI built in. Everything stays on your machine." />
+  <meta name="twitter:title" content="Niral Studio | Local Browser Workspace with an AI Coding Agent" />
+  <meta name="twitter:description" content="A coding workspace in your browser, running on your own machine: editor, terminals, Git, a live preview and the Niral DI agent built in. Nothing is uploaded." />
   <meta name="twitter:image" content="https://niral.site/n.png" />
   <meta name="twitter:image:alt" content="Niral web framework logo" />
 </head>

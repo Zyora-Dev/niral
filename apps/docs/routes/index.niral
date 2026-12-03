@@ -2,8 +2,8 @@
   import SiteHeader from "../components/SiteHeader.niral"
   import SiteFooter from "../components/SiteFooter.niral"
   import Seo from "../components/Seo.niral"
-  const seoTitle = "Niral | Zero-Dependency Full-Stack Node.js Framework"
-  const description = "Build full-stack Node.js apps with Niral: a compiler-first framework with SSR, reactive components, auth, databases and realtime. Zero runtime dependencies."
+  const seoTitle = "Niral | Full-Stack Framework, AI Coding Agent and Browser Workspace"
+  const description = "Niral is a compiler-first full-stack Node.js framework, Niral DI is a coding agent that runs on your own model and key, and Niral Studio is a local browser workspace. Written from scratch, zero dependencies."
   let example = $state("counter")
   let count = $state(0)
   let doubled = $derived(count * 2)
@@ -62,8 +62,8 @@
 </script>
 
 <head>
-  <title>Niral | Zero-Dependency Full-Stack Node.js Framework</title>
-  <meta name="description" content="Build full-stack Node.js apps with Niral: a compiler-first framework with SSR, reactive components, auth, databases and realtime. Zero runtime dependencies." />
+  <title>Niral | Full-Stack Framework, AI Coding Agent and Browser Workspace</title>
+  <meta name="description" content="Niral is a compiler-first full-stack Node.js framework, Niral DI is a coding agent that runs on your own model and key, and Niral Studio is a local browser workspace. Written from scratch, zero dependencies." />
   <meta name="robots" content="index, follow, max-image-preview:large" />
   <meta name="theme-color" content="#15092a" />
   <link rel="canonical" href="https://niral.site/" />
@@ -71,14 +71,14 @@
   <link rel="apple-touch-icon" href="/n.png" />
   <meta property="og:type" content="website" />
   <meta property="og:site_name" content="Niral" />
-  <meta property="og:title" content="Niral | Zero-Dependency Full-Stack Node.js Framework" />
-  <meta property="og:description" content="Build full-stack Node.js apps with Niral: a compiler-first framework with SSR, reactive components, auth, databases and realtime. Zero runtime dependencies." />
+  <meta property="og:title" content="Niral | Full-Stack Framework, AI Coding Agent and Browser Workspace" />
+  <meta property="og:description" content="Niral is a compiler-first full-stack Node.js framework, Niral DI is a coding agent that runs on your own model and key, and Niral Studio is a local browser workspace. Written from scratch, zero dependencies." />
   <meta property="og:url" content="https://niral.site/" />
   <meta property="og:image" content="https://niral.site/n.png" />
   <meta property="og:image:alt" content="Niral web framework logo" />
   <meta name="twitter:card" content="summary" />
-  <meta name="twitter:title" content="Niral | Zero-Dependency Full-Stack Node.js Framework" />
-  <meta name="twitter:description" content="Build full-stack Node.js apps with Niral: a compiler-first framework with SSR, reactive components, auth, databases and realtime. Zero runtime dependencies." />
+  <meta name="twitter:title" content="Niral | Full-Stack Framework, AI Coding Agent and Browser Workspace" />
+  <meta name="twitter:description" content="Niral is a compiler-first full-stack Node.js framework, Niral DI is a coding agent that runs on your own model and key, and Niral Studio is a local browser workspace. Written from scratch, zero dependencies." />
   <meta name="twitter:image" content="https://niral.site/n.png" />
   <meta name="twitter:image:alt" content="Niral web framework logo" />
 </head>
