@@ -1,7 +1,7 @@
 {
   "name": "niral-di",
   "version": "0.1.8",
-  "description": "Niral DI — a terminal coding agent with your own model. Reads, edits and verifies your project, with approval on every change.",
+  "description": "Niral DI \u2014 a terminal coding agent with your own model. Reads, edits and verifies your project, with approval on every change.",
   "author": "ZyoraLabs",
   "license": "MIT",
   "repository": {
@@ -30,12 +30,18 @@
   "keywords": [
     "ai",
     "agent",
+    "ai-agent",
     "coding-assistant",
+    "ai-coding-assistant",
     "cli",
     "llm",
     "openai",
     "anthropic",
-    "azure",
+    "claude",
+    "azure-openai",
+    "copilot-alternative",
+    "developer-tools",
+    "zero-dependencies",
     "niral"
   ],
   "engines": {
