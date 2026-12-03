@@ -1413,7 +1413,8 @@ def stats(xs):
 
 Same RPC, same sessions, same \`load()\` — the code runs in a persistent worker
 speaking a newline-JSON protocol. Go is compiled once at first use. In a
-polyglot block \`load\` takes the context explicitly: \`def load(ctx):\`.
+polyglot block \`load\` receives the route params as its one argument:
+\`def load(params):\`, matching \`load({ params })\` in JavaScript.
 
 ### Use the SDK that already exists
 
