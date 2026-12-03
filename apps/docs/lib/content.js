@@ -1412,7 +1412,67 @@ def stats(xs):
 \`\`\`
 
 Same RPC, same sessions, same \`load()\` — the code runs in a persistent worker
-speaking a newline-JSON protocol. Go is compiled once at first use.
+speaking a newline-JSON protocol. Go is compiled once at first use. In a
+polyglot block \`load\` takes the context explicitly: \`def load(ctx):\`.
+
+### Use the SDK that already exists
+
+The worker runs your system \`python3\`, \`ruby\` or \`go\`, so anything
+installed for those runtimes is importable. Payments, object storage, PDF
+generation, scientific libraries — whichever language has the better client,
+use that one.
+
+\`\`\`html
+<server lang="python">
+import razorpay
+
+client = razorpay.Client(auth=(env("RAZORPAY_KEY_ID"), env("RAZORPAY_KEY_SECRET")))
+
+def create_order(amount_paise):
+    return client.order.create({
+        "amount": amount_paise,
+        "currency": "INR",
+        "payment_capture": 1,
+    })
+</server>
+\`\`\`
+
+\`\`\`html
+<server lang="python">
+import stripe
+
+stripe.api_key = env("STRIPE_SECRET_KEY")
+
+def checkout(price_id):
+    session = stripe.checkout.Session.create(
+        mode="payment",
+        line_items=[{"price": price_id, "quantity": 1}],
+        success_url=env("APP_URL") + "/paid",
+    )
+    return { "url": session.url }
+</server>
+\`\`\`
+
+\`pip install razorpay\` or \`pip install stripe\` as you normally would.
+This adds nothing to the framework: Niral still installs zero npm packages,
+and the SDK lives in your Python environment, where you can audit and upgrade
+it on its own schedule.
+
+The same applies to webhooks, which need a signature check before anything
+else happens:
+
+\`\`\`html
+<server lang="python">
+import hmac, hashlib
+
+def verify(body, signature):
+    expected = hmac.new(env("WEBHOOK_SECRET").encode(), body.encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(expected, signature)
+</server>
+\`\`\`
+
+Compare with \`hmac.compare_digest\`, never \`==\`: a plain comparison returns
+early on the first wrong byte, and the time it takes leaks the signature.
 
 ## Middleware — hooks.js
 
