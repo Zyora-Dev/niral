@@ -55,16 +55,24 @@ callable by name from client code.
 
 ### Measured, not marketed
 
-Each framework's own production server, dynamic SSR per request, the same
-1000-row page, 100 connections × 10s — [run it yourself](bench/e2e/):
+Each framework serves the same 1000-row page from its own production server,
+with dynamic SSR on every request — no prerendering, no caching. 100
+connections for 10 seconds after a warmup. [Run it yourself](bench/e2e/).
 
-| framework | req/s | p50 | p99 | build |
-|-----------|------:|----:|----:|------:|
-| **niral** | **~2,200** | **40 ms** | ~150 ms | **0.2 s** |
-| sveltekit 2 (svelte 5) | ~580 | 128 ms | ~1.6 s | 2.3–3.7 s |
-| next 16 (react 19) | ~290 | 310 ms | 2.3–3.2 s | 3.3–5.5 s |
+| framework | req/s | p50 | p99 | cold start | build | memory |
+|-----------|------:|----:|----:|-----------:|------:|-------:|
+| **niral** | **4,722** | **20 ms** | **40 ms** | **108 ms** | **0.1 s** | **196 MB** |
+| solidstart 1 | 3,696 | 22 ms | 67 ms | 118 ms | 2.8 s | 489 MB |
+| astro 5 | 1,175 | 83 ms | 117 ms | 145 ms | 0.8 s | 238 MB |
+| sveltekit 2 (svelte 5) | 1,130 | 85 ms | 172 ms | 118 ms | 1.5 s | 236 MB |
+| next 16 (react 19) | 650 | 147 ms | 308 ms | 221 ms | 2.0 s | 557 MB |
 
-Hydration ties Svelte at 6.6 ms / 1000 rows, 29.7 KB of JS.
+No errors or non-2xx responses from any framework. Hydration ties Svelte at
+6.6 ms / 1000 rows, 29.7 KB of JS.
+
+*Measured 3 December 2026 on an Apple M5, 10 cores, 16 GB, Node 26.13.0.
+Four runs agreed within 3%. These are not competitive claims: they are what
+the compiler-first approach costs, published so you can check it.*
 
 ```sh
 npx create-niral my-app

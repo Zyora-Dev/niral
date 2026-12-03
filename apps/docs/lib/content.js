@@ -2941,27 +2941,31 @@ The whole request path: each framework's own production server, dynamic SSR on
 every request, no caching, 100 connections for 10 seconds. Zero errors for
 every framework.
 
-| Framework | req/s | p50 | p99 | build |
-|-----------|------:|----:|----:|------:|
-| **niral** | **~2,374** | **39 ms** | **81 ms** | **0.2 s** |
-| solidstart 1 | ~1,885 | 43 ms | 151 ms | 4.9 s |
-| astro 5 | ~698 | 140 ms | 338 ms | 1.3 s |
-| sveltekit 2 | ~599 | 137 ms | ~1.1 s | 2.9 s |
-| next 16 | ~303 | 305 ms | ~2.3 s | 3.9 s |
+| Framework | req/s | p50 | p99 | cold start | build | memory |
+|-----------|------:|----:|----:|-----------:|------:|-------:|
+| **niral** | **4,722** | **20 ms** | **40 ms** | **108 ms** | **0.1 s** | **196 MB** |
+| solidstart 1 | 3,696 | 22 ms | 67 ms | 118 ms | 2.8 s | 489 MB |
+| astro 5 | 1,175 | 83 ms | 117 ms | 145 ms | 0.8 s | 238 MB |
+| sveltekit 2 | 1,130 | 85 ms | 172 ms | 118 ms | 1.5 s | 236 MB |
+| next 16 | 650 | 147 ms | 308 ms | 221 ms | 2.0 s | 557 MB |
 
-Relative throughput, niral as the baseline (higher is faster):
+Relative throughput, niral as the baseline:
 
 | Framework | req/s | vs niral |
 |-----------|------:|---------:|
-| **niral** | **~2,374** | **1.00×** |
-| solidstart 1 | ~1,885 | 0.79× |
-| astro 5 | ~698 | 0.29× |
-| sveltekit 2 | ~599 | 0.25× |
-| next 16 | ~303 | 0.13× |
+| **niral** | **4,722** | **1.00×** |
+| solidstart 1 | 3,696 | 0.78× |
+| astro 5 | 1,175 | 0.25× |
+| sveltekit 2 | 1,130 | 0.24× |
+| next 16 | 650 | 0.14× |
 
-niral leads every JS meta-framework on throughput — ~1.3× SolidStart (the
-closest rival), ~3.4× Astro, ~4× SvelteKit, ~7.8× Next.js — with the **best tail
-latency** (p99 81 ms while every other exceeds 150 ms) and the lowest memory.
+The compiler-first approach shows up in every column, not only throughput:
+the lowest tail latency (p99 40 ms, where the others range from 67 ms to
+308 ms), the fastest cold start, a build an order of magnitude quicker, and
+the least memory under the same load.
+
+*Measured 3 December 2026 on an Apple M5, 10 cores, 16 GB, Node 26.13.0.
+Four runs agreed within 3%.*
 
 ## Hydration (parse start → interactive)
 

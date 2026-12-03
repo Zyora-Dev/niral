@@ -14,22 +14,22 @@ node run.js        # builds all three, boots each server, load-tests, prints the
 
 Tunables: `BENCH_DURATION` (default 10s) · `BENCH_CONNECTIONS` (default 100).
 
-## Results (2026-07-29 · M-series MacBook Air, idle · Node 25 · representative run)
+## Results (2026-12-03 · Apple M5, 10 cores, 16 GB, idle · Node 26.13.0 · four runs within 3%)
 
 Five frameworks, identical 1000-row dynamic-SSR page, 100 connections × 10s:
 
 | framework | req/s | p50 | p99 | cold start | build | RSS after load |
 |-----------|------:|----:|----:|-----------:|------:|---------------:|
-| **niral** | **2,374** | **39 ms** | **81 ms** | 138 ms | **0.2 s** | 210 MB |
-| solidstart 1 (solid-js) | 1,885 | 43 ms | 151 ms | 154 ms | 4.9 s | 508 MB |
-| astro 5 (node adapter) | 698 | 140 ms | 338 ms | 211 ms | 1.3 s | 295 MB |
-| sveltekit 2 (svelte 5) | 599 | 137 ms | 1,101 ms | 156 ms | 2.9 s | 262 MB |
-| next 16 (react 19) | 303 | 305 ms | 2,337 ms | 363 ms | 3.9 s | 494 MB |
+| **niral** | **4,722** | **20 ms** | **40 ms** | **108 ms** | **0.1 s** | **196 MB** |
+| solidstart 1 (solid-js) | 3,696 | 22 ms | 67 ms | 118 ms | 2.8 s | 489 MB |
+| astro 5 (node adapter) | 1,175 | 83 ms | 117 ms | 145 ms | 0.8 s | 238 MB |
+| sveltekit 2 (svelte 5) | 1,130 | 85 ms | 172 ms | 118 ms | 1.5 s | 236 MB |
+| next 16 (react 19) | 650 | 147 ms | 308 ms | 221 ms | 2.0 s | 557 MB |
 
 Zero errors / non-2xx for every framework in every run.
 
-- **niral is #1 on throughput** — ~1.3× SolidStart, ~3.4× Astro, ~4× SvelteKit, ~7.8× Next.js
-- **Best tail latency by far** — p99 81 ms while every other framework exceeds 150 ms (and Next/Svelte exceed 1 s)
+- **Throughput** — 1.28× SolidStart, 4.0× Astro, 4.2× SvelteKit, 7.3× Next.js
+- **Tail latency** — p99 40 ms; the others range from 67 ms to 308 ms
 - **Lowest memory** — 210 MB vs SolidStart 508 MB, Next 494 MB
 - **Fastest build** — 0.2 s (no bundler) vs 1.3–4.9 s
 - SolidStart is the closest rival (fine-grained, like niral); niral still leads it on throughput, tail latency, memory and build
