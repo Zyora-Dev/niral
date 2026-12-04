@@ -45,6 +45,10 @@ const VALIDATE_URL = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url
 const OBSERVE_URL = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "observe.js")).href;
 const AI_URL = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "ai.js")).href;
 const RAG_URL = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "rag.js")).href;
+const CACHE_URL = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "cache.js")).href;
+const SEARCH_URL = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "search.js")).href;
+const STORAGE_URL = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "storage.js")).href;
+const LIMIT_URL = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "rate-limit.js")).href;
 const POSTGRES_URL = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url)), "postgres.js")).href;
 
 /** The ambient `auth` every JS <server> block gets — login/logout ride the
@@ -59,6 +63,10 @@ export function authPrelude(authUrl, webauthnUrl, mailUrl = MAIL_URL, oauthUrl =
     `import { log } from ${JSON.stringify(observeUrl)};\n` +
     `import { ai } from ${JSON.stringify(aiUrl)};\n` +
     `import { rag } from ${JSON.stringify(ragUrl)};\n` +
+    `import { cache } from ${JSON.stringify(CACHE_URL)};\n` +
+    `import { search } from ${JSON.stringify(SEARCH_URL)};\n` +
+    `import { storage } from ${JSON.stringify(STORAGE_URL)};\n` +
+    `import { limit } from ${JSON.stringify(LIMIT_URL)};\n` +
     `import { pgPool as __pgPool } from ${JSON.stringify(pgUrl)};\n` +
     `const projectImport = (p) => import(new URL(p, globalThis.__niralProjectRoot).href);\n` +
     `const mail = __mail.sendMail;\n` +
