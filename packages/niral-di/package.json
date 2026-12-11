@@ -1,7 +1,7 @@
 {
   "name": "niral-di",
-  "version": "0.1.8",
-  "description": "Niral DI \u2014 Developer Intelligence: an agentic AI coding assistant for your terminal, running on the model and key you choose.",
+  "version": "0.2.0",
+  "description": "Niral DI — Developer Intelligence: an agentic AI coding assistant for your terminal, running on the model and key you choose.",
   "author": "ZyoraLabs",
   "license": "MIT",
   "repository": {
