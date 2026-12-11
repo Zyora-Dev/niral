@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.2.0
+
+- Engine updated to niral-di 0.2.0.
+- A compile error in a `.niral` file now comes with a repair, worked out from
+  the error and verified by recompiling before it is offered. Most of what the
+  compiler rejects is a missing closer, and the error already says which
+  construct was left open.
+- `defineTool` for anyone building on the engine directly: one declaration
+  generates both a tool's schema and its validator, so the two cannot drift.
+
 ## 0.1.1
 
 - A provider error now says what was rejected. Azure returning
