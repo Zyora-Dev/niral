@@ -24,7 +24,7 @@ const source = join(root, "packages", "niral-di", "src");
 const target = join(root, "src", "di");
 const check = process.argv.includes("--check");
 
-const ENGINE = ["agent.js", "provider.js", "workspace.js", "project-tools.js", "audit.js", "autofix.js",
+const ENGINE = ["agent.js", "provider.js", "workspace.js", "project-tools.js", "audit.js", "autofix.js", "define-tool.js",
                 "shell.js", "web.js", "github.js", "html.js", "net.js", "pdf.js", "cli.js"];
 
 /** The package is self-contained; the framework resolves to its own trees. */

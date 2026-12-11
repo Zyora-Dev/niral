@@ -20,6 +20,7 @@ import { registerDiAuditTests, registerDiServerTests, registerDiRefusalTests } f
 import { registerSecretsTests } from "./secrets.js";
 import { registerAutofixTests } from "./autofix.js";
 import { registerCapabilityTests } from "./capabilities.js";
+import { registerDefineToolTests } from "./define-tool.js";
 import { registerBuildReleaseTests } from "./build-releases.js";
 import { registerReactAdapterTests } from "./react-adapter.js";
 import { registerVitePluginTests } from "./vite-plugin.js";
@@ -47,6 +48,7 @@ registerDiRefusalTests(test);
 registerSecretsTests(test);
 registerAutofixTests(test);
 registerCapabilityTests(test);
+registerDefineToolTests(test);
 registerCliTests(test);
 registerDiCliTests(test);
 registerBuildReleaseTests(test);

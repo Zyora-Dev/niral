@@ -7,3 +7,4 @@ export { createShellTool, createServerTools, classify as classifyCommand } from 
 export { createWebTools } from "./web.js";
 export { createGithubTool } from "./github.js";
 export { extractPdfText } from "./pdf.js";
+export { defineTool, str, int, num, bool, list } from "./define-tool.js";

@@ -19,6 +19,7 @@
     "./agent": "./src/agent.js",
     "./provider": "./src/provider.js",
     "./tools": "./src/tools.js",
+    "./define": "./src/define-tool.js",
     "./package.json": "./package.json"
   },
   "files": [
