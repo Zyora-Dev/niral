@@ -2,6 +2,7 @@ import { constants, openSync, closeSync, fstatSync, readFileSync, writeFileSync,
 import { resolve, relative, join, dirname, basename, extname, isAbsolute, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { scanSource, isLikelyFalsePositive, summarize, severityOf } from "./audit.js";
+import { createDocumentTools } from "./api-tools.js";
 
 const PRIVATE_NAMES = /^(?:data|node_modules|dist|build|coverage|vendor|backups?|secrets?|credentials?|\..*)$|(?:^|[._-])(?:env|secrets?|credentials?|private-key|tokens?|passwords?)(?:$|[._-])/i;
 
@@ -439,5 +440,10 @@ export function createWorkspaceTools({ root, home, readOnly = false }) {
     content: { type: "string", maxLength: MAX_FILE, description: "Full UTF-8 text, at most 24576 bytes (24 KiB), without NUL characters. Split larger implementations across smaller source files; do not truncate content." },
     expectedHash: { type: ["string", "null"], pattern: "^[a-f0-9]{64}$", description: "Exact SHA-256 hash returned by read_file for existing files; null only for a new file. Never guess a hash." },
   }, ({ path, content, expectedHash }) => commit(path, content, expectedHash)));
+  // Images and PDFs resolve through the same locate(), so a path that the
+  // file tools refuse is refused here too rather than having a second,
+  // weaker check of its own.
+  tools.push(...createDocumentTools({ locate: path => locate(path, { file: false }) }));
+
   return tools;
 }

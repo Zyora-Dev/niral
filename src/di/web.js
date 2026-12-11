@@ -22,7 +22,14 @@ class WebError extends Error {
 
 const publicIP = isPublicIP;
 
-function publicURL(value, base) {
+/**
+ * A URL safe to fetch from a server.
+ *
+ * Exported so every tool that reaches the network uses this one check rather
+ * than a copy of it: a second implementation is a second thing to get wrong,
+ * and the thing it gets wrong is reaching the machine it runs on.
+ */
+export function publicURL(value, base) {
   let url;
   try { url = new URL(value, base); } catch { throw new WebError("address"); }
   const hostname = url.hostname.replace(/^\[|\]$/g, "");

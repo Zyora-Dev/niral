@@ -437,7 +437,7 @@ export function registerDiCliTests(test) {
       const aborted = new AbortController(); aborted.abort();
       assert.throws(() => write.execute({ path: "aborted.js", content: "no", expectedHash: null }, { signal: aborted.signal }));
       assert.equal(existsSync(join(root, "aborted.js")), false);
-      assert.deepEqual(createWorkspaceTools({ root, home: env.NIRAL_HOME, readOnly: true }).map((tool) => tool.name), ["list_files", "search_files", "read_file", "audit_code", "check_file"]);
+      assert.deepEqual(createWorkspaceTools({ root, home: env.NIRAL_HOME, readOnly: true }).map((tool) => tool.name), ["list_files", "search_files", "read_file", "audit_code", "check_file", "read_image", "read_pdf"]);
     });
   });
 
