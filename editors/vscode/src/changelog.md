@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.3.0
+
+- Engine updated to niral-di 0.3.0, which adds four tools.
+- `http_request` calls a public API. The credential is named rather than
+  carried: give it the name of an environment variable and the model never
+  sees the token.
+- `query_database` reads the project's SQLite. Read-only twice over, so a
+  query cannot change anything.
+- `read_image` hands an image to the model rather than its filename.
+- `read_pdf` extracts text, and says so when a scan has none.
+
 ## 0.2.0
 
 - Engine updated to niral-di 0.2.0.
