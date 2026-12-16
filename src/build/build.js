@@ -170,7 +170,9 @@ export function build({ root = ".", out } = {}) {
           `import { session } from ${JSON.stringify(ctxRel)};\n` +
           `const publish = (__ch, __data) => globalThis.__niralPublish?.(__ch, __data);\n` +
           `const user = () => session.get("user") ?? null;\n` +
-          authPrelude(nRel("auth.js"), nRel("webauthn.js"), nRel("mail.js"), nRel("oauth.js"), nRel("validate.js"), nRel("observe.js"), nRel("ai.js"), nRel("rag.js"), nRel("postgres.js")) +
+          authPrelude(nRel("auth.js"), nRel("webauthn.js"), nRel("mail.js"), nRel("oauth.js"), nRel("validate.js"), nRel("observe.js"), nRel("ai.js"), nRel("rag.js"), nRel("postgres.js"), {
+            cacheUrl: nRel("cache.js"), searchUrl: nRel("search.js"), storageUrl: nRel("storage.js"), limitUrl: nRel("rate-limit.js"),
+          }) +
           ast.server.code;
         ext = "server.js";
       } else {
@@ -240,6 +242,10 @@ export function build({ root = ".", out } = {}) {
   cpSync(join(FRAMEWORK_DIR, "server", "ai.js"), join(release, "server", "@niral", "ai.js"));
   cpSync(join(FRAMEWORK_DIR, "server", "rag.js"), join(release, "server", "@niral", "rag.js"));
   cpSync(join(FRAMEWORK_DIR, "server", "postgres.js"), join(release, "server", "@niral", "postgres.js"));
+  cpSync(join(FRAMEWORK_DIR, "server", "cache.js"), join(release, "server", "@niral", "cache.js"));
+  cpSync(join(FRAMEWORK_DIR, "server", "search.js"), join(release, "server", "@niral", "search.js"));
+  cpSync(join(FRAMEWORK_DIR, "server", "storage.js"), join(release, "server", "@niral", "storage.js"));
+  cpSync(join(FRAMEWORK_DIR, "server", "rate-limit.js"), join(release, "server", "@niral", "rate-limit.js"));
   cpSync(join(FRAMEWORK_DIR, "shared", "validate.js"), join(release, "server", "@niral", "validate.js"));
   for (const lang of usedLangs) {
     cpSync(join(FRAMEWORK_DIR, "langs", lang, `runner.${LANG_EXT[lang] ?? lang}`), join(release, "server", "@niral", `runner-${lang}.${LANG_EXT[lang] ?? lang}`));

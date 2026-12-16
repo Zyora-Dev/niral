@@ -53,7 +53,15 @@ const POSTGRES_URL = pathToFileURL(resolve(dirname(fileURLToPath(import.meta.url
 
 /** The ambient `auth` every JS <server> block gets — login/logout ride the
  *  session facade, crypto helpers are pure. Same shape in dev and releases. */
-export function authPrelude(authUrl, webauthnUrl, mailUrl = MAIL_URL, oauthUrl = OAUTH_URL, validateUrl = VALIDATE_URL, observeUrl = OBSERVE_URL, aiUrl = AI_URL, ragUrl = RAG_URL, pgUrl = POSTGRES_URL) {
+export function authPrelude(authUrl, webauthnUrl, mailUrl = MAIL_URL, oauthUrl = OAUTH_URL, validateUrl = VALIDATE_URL, observeUrl = OBSERVE_URL, aiUrl = AI_URL, ragUrl = RAG_URL, pgUrl = POSTGRES_URL, {
+  // A release runs on another machine, so every ambient must be importable by
+  // a path relative to the release. These default to this checkout's absolute
+  // file:// URLs for dev, and the build overrides them.
+  cacheUrl = CACHE_URL,
+  searchUrl = SEARCH_URL,
+  storageUrl = STORAGE_URL,
+  limitUrl = LIMIT_URL,
+} = {}) {
   return (
     `import * as __auth from ${JSON.stringify(authUrl)};\n` +
     `import * as __wa from ${JSON.stringify(webauthnUrl)};\n` +
@@ -63,10 +71,10 @@ export function authPrelude(authUrl, webauthnUrl, mailUrl = MAIL_URL, oauthUrl =
     `import { log } from ${JSON.stringify(observeUrl)};\n` +
     `import { ai } from ${JSON.stringify(aiUrl)};\n` +
     `import { rag } from ${JSON.stringify(ragUrl)};\n` +
-    `import { cache } from ${JSON.stringify(CACHE_URL)};\n` +
-    `import { search } from ${JSON.stringify(SEARCH_URL)};\n` +
-    `import { storage } from ${JSON.stringify(STORAGE_URL)};\n` +
-    `import { limit } from ${JSON.stringify(LIMIT_URL)};\n` +
+    `import { cache } from ${JSON.stringify(cacheUrl)};\n` +
+    `import { search } from ${JSON.stringify(searchUrl)};\n` +
+    `import { storage } from ${JSON.stringify(storageUrl)};\n` +
+    `import { limit } from ${JSON.stringify(limitUrl)};\n` +
     `import { pgPool as __pgPool } from ${JSON.stringify(pgUrl)};\n` +
     `const projectImport = (p) => import(new URL(p, globalThis.__niralProjectRoot).href);\n` +
     `const mail = __mail.sendMail;\n` +
