@@ -7,7 +7,8 @@ import { formAction, configureForms } from "../src/runtime/forms.js";
 import { pageRefresh, configureRefresh } from "../src/runtime/refresh.js";
 import { root, effect } from "../src/runtime/signals.js";
 import { compileClient } from "../src/index.js";
-import { sendFormResult } from "../src/server/forms.js";
+import { sendFormResult, parseFormBody } from "../src/server/forms.js";
+import { parseMultipart, multipartBoundary } from "../src/server/uploads.js";
 import { bundleRuntime } from "../src/build/bundle-runtime.js";
 import { build } from "../src/build/build.js";
 import { createDevServer } from "../src/dev/server.js";
@@ -64,6 +65,24 @@ onMount(() => {
 }
 
 export function registerFormTests(test) {
+  // Field names come from whoever submits the form. Names that exist on
+  // Object.prototype must still arrive as plain fields, in both parsers.
+  test("form parsers treat inherited property names as ordinary fields", () => {
+    const names = ["toString", "constructor", "hasOwnProperty", "__proto__"];
+    const urlencoded = parseFormBody(names.map(name => `${name}=v`).join("&") + "&tags=a&tags=b");
+    const boundary = multipartBoundary("multipart/form-data; boundary=XyZ");
+    const part = (name, value, filename) => `--XyZ\r\nContent-Disposition: form-data; name="${name}"${filename ? `; filename="${filename}"` : ""}\r\n\r\n${value}\r\n`;
+    const multipart = parseMultipart(Buffer.from(names.map(name => part(name, "v")).join("") + part("tags", "a") + part("tags", "b") + part("avatar", "PNG", "../../evil.png") + "--XyZ--\r\n"), boundary);
+    for (const form of [urlencoded, multipart]) {
+      assert.equal(Object.getPrototypeOf(form), Object.prototype, "the form keeps its prototype");
+      for (const name of names) assert.equal(Object.getOwnPropertyDescriptor(form, name)?.value, "v", `${name} is an ordinary field`);
+      assert.deepEqual(form.tags, ["a", "b"], "a repeated name still becomes an array");
+      assert.equal(typeof form.hasOwnProperty, "string", "the field shadows the method, as any field would");
+    }
+    assert.equal(multipart.avatar.filename, "evil.png", "uploaded filenames keep only their base name");
+    assert.equal(multipart.avatar.data.toString(), "PNG");
+    assert.equal(Object.prototype.toString.call({}), "[object Object]", "Object.prototype is untouched");
+  });
   test("page refresh tracks status, errors, duplicates and disposal", async () => {
     let resolveRefresh;
     let calls = 0;

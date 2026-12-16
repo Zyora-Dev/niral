@@ -16,15 +16,27 @@
  * and applies the same result in place — no reload either way.
  */
 
+/**
+ * Add one submitted field to a parsed form; a repeated name becomes an array.
+ *
+ * Field names come from whoever submits the form, so they are checked as own
+ * properties and defined directly. With `in` and plain assignment, a field
+ * named `toString` arrived as `[function, value]` and one named `__proto__`
+ * replaced the form's prototype instead of appearing on it.
+ */
+export function addField(out, name, value) {
+  if (Object.hasOwn(out, name)) {
+    if (Array.isArray(out[name])) out[name].push(value);
+    else out[name] = [out[name], value];
+  } else {
+    Object.defineProperty(out, name, { value, writable: true, enumerable: true, configurable: true });
+  }
+}
+
 /** application/x-www-form-urlencoded → plain object (repeated keys → array). */
 export function parseFormBody(body) {
   const out = {};
-  for (const [k, v] of new URLSearchParams(body)) {
-    if (k in out) {
-      if (Array.isArray(out[k])) out[k].push(v);
-      else out[k] = [out[k], v];
-    } else out[k] = v;
-  }
+  for (const [k, v] of new URLSearchParams(body)) addField(out, k, v);
   return out;
 }
 

@@ -14,6 +14,8 @@
  * Filenames are sanitized (basename only, no traversal).
  */
 
+import { addField } from "./forms.js";
+
 export const DEFAULT_MAX_UPLOAD = 10 * 1024 * 1024;
 const MAX_FILES = 20;
 
@@ -72,10 +74,7 @@ export function parseMultipart(body, boundary, { maxFiles = MAX_FILES } = {}) {
       } else {
         value = content.toString("utf8");
       }
-      if (name in out) {
-        if (Array.isArray(out[name])) out[name].push(value);
-        else out[name] = [out[name], value];
-      } else out[name] = value;
+      addField(out, name, value);
     }
     at = next + delim.length;
   }
