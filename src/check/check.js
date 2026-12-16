@@ -353,7 +353,23 @@ export function collectVirtualFiles(root, { ts = loadTypescript(root), documents
 /**
  * Type-check the project. Returns { errors: [{file, line, col, code, message}], checked }.
  */
+/**
+ * Whether a project contains anything TypeScript would check: a .ts or .tsx
+ * file, or a `lang="ts"` block in a .niral file. Plain JavaScript is not
+ * type-checked (checkJs is off), so a project without either has nothing for
+ * the compiler to do — and should not have to download it to find that out.
+ */
+export function hasTypeScript(root, documents = new Map()) {
+  const typed = /<(script|server)\b[^>]*\blang\s*=\s*["']?(ts|typescript)\b/i;
+  for (const abs of new Set([...walkFiles(resolve(root)), ...documents.keys()])) {
+    if (/\.(ts|tsx)$/.test(abs)) return true;
+    if (abs.endsWith(".niral") && typed.test(documents.get(abs) ?? readFileSync(abs, "utf8"))) return true;
+  }
+  return false;
+}
+
 export function check({ root = ".", documents = new Map() } = {}) {
+  if (!hasTypeScript(root, documents)) return { errors: [], checked: 0, typescript: false };
   const ts = loadTypescript(root);
   const { virtual, rootNames } = collectVirtualFiles(root, { ts, documents });
 
@@ -432,6 +448,7 @@ export function check({ root = ".", documents = new Map() } = {}) {
 
 /** CLI-facing formatter. */
 export function formatCheck(result, root) {
+  if (result.typescript === false) return "niral check · no TypeScript in this project — nothing to type-check";
   const lines = [];
   for (const e of result.errors) {
     const rel = e.file === "(global)" ? e.file : relative(resolve(root), e.file).split(sep).join("/");

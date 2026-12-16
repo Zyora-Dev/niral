@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { PassThrough } from "node:stream";
-import { check, loadTypescript } from "../src/check/check.js";
+import { check, loadTypescript, hasTypeScript, formatCheck } from "../src/check/check.js";
 import { startLsp } from "../src/lsp/server.js";
 import { addTypescript } from "../src/add/typescript.js";
 
@@ -22,6 +22,30 @@ export function registerInferenceTests(register) {
     } finally {
       if (previous === undefined) delete process.env.NIRAL_TSC;
       else process.env.NIRAL_TSC = previous;
+    }
+  });
+  // Registered directly: this is about what happens when TypeScript is absent.
+  register("check needs TypeScript only for projects that contain it", async () => {
+    const root = mkdtempSync(join(tmpdir(), "niral-check-plain-"));
+    const previous = process.env.NIRAL_TSC;
+    try {
+      delete process.env.NIRAL_TSC;
+      mkdirSync(join(root, "routes"));
+      writeFileSync(join(root, "routes", "index.niral"), "<script>let n = $state(0)</script><button onclick={() => n++}>{n}</button>");
+      assert.equal(hasTypeScript(root), false);
+      const result = check({ root });
+      assert.deepEqual(result, { errors: [], checked: 0, typescript: false }, "a JavaScript project checks without the compiler");
+      assert.match(formatCheck(result, root), /no TypeScript in this project/);
+
+      writeFileSync(join(root, "routes", "typed.niral"), '<script lang="ts">let n: number = 0</script><p>{n}</p>');
+      assert.equal(hasTypeScript(root), true, "a lang=\"ts\" block counts");
+      let available = true;
+      try { loadTypescript(root); } catch { available = false; }
+      if (!available) assert.throws(() => check({ root }), /TypeScript compiler not found/, "a typed project still asks for the compiler");
+    } finally {
+      if (previous === undefined) delete process.env.NIRAL_TSC;
+      else process.env.NIRAL_TSC = previous;
+      rmSync(root, { recursive: true, force: true });
     }
   });
   test("TypeScript installer repairs CommonJS scope in existing ESM caches", async () => {
