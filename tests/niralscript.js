@@ -2621,3 +2621,91 @@ const applied = order.join("|")`;
   assert.throws(() => compileStandalone(`${prelude}\n@brand\nclass Cyclic {\n  static self = Cyclic\n}`, "cyclic.nrs"), { code: "NRS074" });
   assert.doesNotThrow(() => compileStandalone(`${prelude}\nclass Fine {\n  static self = Fine\n}`, "fine.nrs"));
 });
+
+test("NiralScript switch runs, falls through, and breaks across all emitters", async () => {
+  const source = [
+    'export function grade(score: number): string {',
+    '  switch (score) {',
+    '    case 1:',
+    '    case 2:',
+    '      return "low"',
+    '    case 3: { return "mid" }',
+    '    default: { return "high" }',
+    '  }',
+    '}',
+    'export function label(key: string): number {',
+    '  let found = 0',
+    '  switch (key) {',
+    '    case "a:b":',
+    '      found = 1',
+    '      break',
+    '    case "c":',
+    '      found = 2',
+    '      break',
+    '  }',
+    '  return found',
+    '}',
+  ].join("\n");
+  const variants = [
+    (await import("data:text/javascript;base64," + Buffer.from(compileStandalone(source, "switch.nrs").code).toString("base64"))).createInstance().values,
+    new Function(compileNiralScript(source, "switch.nrs").code + ";return {grade,label}")(),
+    new Function(lowerNiralScript(source, "switch.nrs") + ";return {grade,label}")(),
+  ];
+  for (const variant of variants) {
+    assert.deepEqual([1, 2, 3, 9].map(variant.grade), ["low", "low", "mid", "high"]);
+    // A colon inside a string is not the one that ends the case label.
+    assert.deepEqual(["a:b", "c", "z"].map(variant.label), [1, 2, 0]);
+  }
+});
+
+test("NiralScript switch is checked for exhaustiveness, duplicates and reachable cases", () => {
+  // A default where every clause returns satisfies the return type.
+  assert.ok(compileNiralScript('function f(n: number): string {\n switch (n) { case 1: { return "a" } default: { return "b" } }\n}', "s.nrs").code);
+  // Without a default, a value matching nothing falls past the switch.
+  assert.throws(() => compileNiralScript('function f(n: number): string {\n switch (n) { case 1: { return "a" } }\n}', "s.nrs"), /Expected string/);
+  assert.throws(() => compileNiralScript('function f(n: number): string {\n switch (n) { default: { return "a" } default: { return "b" } }\n}', "s.nrs"), /already has a default/);
+  assert.throws(() => compileNiralScript('function f(n: number): string { switch (n) { } }', "s.nrs"), /at least one case/);
+  assert.throws(() => compileNiralScript('function f(n: number): string { switch (n) { foo: { return "a" } } }', "s.nrs"), /Expected 'case' or 'default'/);
+  // `break` is legal in a switch; `continue` still needs a loop.
+  assert.throws(() => compileNiralScript('function f(n: number): string {\n switch (n) { case 1: { continue } default: { return "x" } }\n}', "s.nrs"), /continue is only valid inside a loop/);
+  // A case that can never match is almost always a typo.
+  assert.throws(() => compileNiralScript('function f(n: number): string {\n switch (n) { case "s": { return "a" } default: { return "b" } }\n}', "s.nrs", { strictTypes: true }), /can never match/);
+});
+
+test("NiralScript enums are frozen values and literal union types across all emitters", async () => {
+  const source = [
+    'enum Color { Red, Green, Blue }',
+    'enum Status { Ok = "ok", Fail = "fail" }',
+    'enum Mixed { A = 5, B, C = 10, D }',
+    'export function pick(c: Color): string {',
+    '  switch (c) {',
+    '    case Color.Red: { return Status.Ok }',
+    '    default: { return Status.Fail }',
+    '  }',
+    '}',
+    'export const colors = Color',
+    'export const mixed = Mixed',
+  ].join("\n");
+  const variants = [
+    (await import("data:text/javascript;base64," + Buffer.from(compileStandalone(source, "enum.nrs").code).toString("base64"))).createInstance().values,
+    new Function(compileNiralScript(source, "enum.nrs").code + ";return {pick,colors,mixed}")(),
+    new Function(lowerNiralScript(source, "enum.nrs") + ";return {pick,colors,mixed}")(),
+  ];
+  for (const variant of variants) {
+    assert.deepEqual({ ...variant.colors }, { Red: 0, Green: 1, Blue: 2 });
+    // Auto-numbering resumes from the last explicit value.
+    assert.deepEqual({ ...variant.mixed }, { A: 5, B: 6, C: 10, D: 11 });
+    assert.equal(Object.isFrozen(variant.colors), true);
+    assert.deepEqual([variant.pick(0), variant.pick(1)], ["ok", "fail"]);
+  }
+});
+
+test("NiralScript enums reject members a value could not hold", () => {
+  assert.ok(compileNiralScript('enum C { Red }\nfunction f(c: C): number { return C.Red }', "e.nrs", { strictTypes: true }).code);
+  assert.throws(() => compileNiralScript('enum C { Red, Red }\nfunction f(): number { return 1 }', "e.nrs"), /Duplicate enum member/);
+  assert.throws(() => compileNiralScript('enum C { }\nfunction f(): number { return 1 }', "e.nrs"), /at least one member/);
+  assert.throws(() => compileNiralScript('enum C { Red = 1 + 1 }\nfunction f(): number { return 1 }', "e.nrs"), /string or number literal/);
+  assert.throws(() => compileNiralScript('function f(): number { enum C { Red }\n return 1 }', "e.nrs"), /module top level/);
+  // An enum's name is a type as well as a value, so only its members satisfy it.
+  assert.throws(() => compileNiralScript('enum C { Red, Green }\nfunction f(): string { return C.Red }', "e.nrs", { strictTypes: true }), /Expected string/);
+});

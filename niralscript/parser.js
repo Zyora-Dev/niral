@@ -21,6 +21,8 @@ export class StatementParser {
   constructor(code, filename) {
     this.scanner = new Scanner(code, filename);
     this.loopDepth = 0;
+    // `break` is legal in a switch, `continue` is not, so the two are counted apart.
+    this.switchDepth = 0;
     this.labels = [];
   }
 
@@ -116,6 +118,8 @@ export class StatementParser {
     const outerLoopDepth = this.loopDepth;
     const outerLabels = this.labels;
     this.loopDepth = 0;
+    // `break` is legal in a switch, `continue` is not, so the two are counted apart.
+    this.switchDepth = 0;
     this.labels = [];
     const body = this.block(depth + 1, parameterNames);
     this.loopDepth = outerLoopDepth;
@@ -390,6 +394,63 @@ export class StatementParser {
       scanner.eat(";");
       return { type: "TypeAliasDeclaration", id, ...(typeParameters ? { typeParameters } : {}), value: { type: "TypeAnnotation", value, start: annotationStart, end }, start, end: scanner.pos };
     }
+    if (kind === "enum") {
+      if (!topLevel) scanner.error("NRS080", "Enums are declared at module top level", { start });
+      const id = this.name(names ?? new Set(), start);
+      this.trivia();
+      scanner.expect("{", "NRS080", "Expected '{' after enum name");
+
+      const members = [];
+      const seen = new Set();
+      // Members without a value number up from the previous one, as they do in
+      // TypeScript, so `enum E { A, B }` is 0 and 1.
+      let nextAuto = 0;
+      for (;;) {
+        this.trivia();
+        if (scanner.eat("}")) break;
+        if (scanner.eof()) scanner.error("NRS080", "Enum is never closed", { start });
+
+        const memberStart = scanner.pos;
+        const key = scanner.read(IDENTIFIER);
+        if (!key) scanner.error("NRS080", "Expected an enum member name", { start: memberStart });
+        if (RESERVED_WORDS.has(key)) scanner.error("NRS080", `'${key}' is reserved and cannot name an enum member`, { start: memberStart });
+        if (seen.has(key)) scanner.error("NRS080", `Duplicate enum member '${key}'`, { start: memberStart });
+        seen.add(key);
+        const keyNode = { type: "Identifier", name: key, start: memberStart, end: scanner.pos };
+
+        this.trivia();
+        let value;
+        if (scanner.eat("=")) {
+          this.trivia();
+          const valueStart = scanner.pos;
+          const parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
+          const expression = parser.expression();
+          // The tokenizer reads ahead, so its position is past the literal.
+          // The node's own end is where the value actually stops.
+          scanner.pos = expression.end;
+          // Only literals, so the value is known at compile time and the member
+          // can be both a value and a type.
+          if (expression.type !== "Literal" || !["string", "number"].includes(typeof expression.value)) {
+            scanner.error("NRS080", "Enum members take a string or number literal", { start: valueStart });
+          }
+          value = expression;
+          if (typeof expression.value === "number") nextAuto = expression.value + 1;
+        } else {
+          value = { type: "Literal", value: nextAuto, start: keyNode.end, end: keyNode.end };
+          nextAuto += 1;
+        }
+
+        members.push({ type: "EnumMember", key: keyNode, value, start: memberStart, end: scanner.pos });
+        this.trivia();
+        if (!scanner.eat(",") && scanner.peek() !== "}") {
+          scanner.error("NRS080", "Expected ',' or '}' after an enum member", { start: scanner.pos });
+        }
+      }
+
+      if (members.length === 0) scanner.error("NRS080", "Enum needs at least one member", { start });
+      scanner.eat(";");
+      return { type: "EnumDeclaration", id, members, start, end: scanner.pos };
+    }
     if (kind === "interface") {
       if (!topLevel) scanner.error("NRS080", "Interfaces are declared at module top level", { start });
       const id = this.name(new Set(), start);
@@ -533,7 +594,9 @@ export class StatementParser {
       return { type: "DoWhileStatement", test, body, start, end: scanner.pos };
     }
     if (kind === "break" || kind === "continue") {
-      if (!this.loopDepth) scanner.error("NRS072", `${kind} is only valid inside a loop`, { start });
+      if (kind === "continue" ? !this.loopDepth : !this.loopDepth && !this.switchDepth) {
+        scanner.error("NRS072", kind === "continue" ? "continue is only valid inside a loop" : "break is only valid inside a loop or switch", { start });
+      }
       const keywordEnd = scanner.pos;
       this.trivia();
       let label = null;
@@ -592,6 +655,89 @@ export class StatementParser {
       else scanner.pos = next;
       if (!handler && !finalizer) scanner.error("NRS072", "Try requires catch or finally", { start });
       return { type: "TryStatement", block, handler, finalizer, start, end: finalizer?.end ?? handler.end };
+    }
+    if (kind === "switch") {
+      this.trivia();
+      scanner.expect("(", "NRS072", "Expected '(' after switch");
+      const head = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
+      const discriminant = head.expression();
+      head.expect(")");
+      scanner.pos = head.scanner.pos;
+      this.trivia();
+      scanner.expect("{", "NRS072", "Expected '{' after switch (...)");
+
+      const cases = [];
+      let seenDefault = false;
+      this.switchDepth += 1;
+      try {
+      // Every case of a switch shares one scope, so a `let` in one case is
+      // visible to the next. One set of names, not one per case.
+      const caseNames = new Set(names);
+      for (;;) {
+        this.trivia();
+        if (scanner.eat("}")) break;
+        if (scanner.eof()) scanner.error("NRS072", "Switch is never closed", { start });
+
+        const caseStart = scanner.pos;
+        const word = scanner.read(IDENTIFIER);
+        let test = null;
+        if (word === "case") {
+          const testStart = scanner.pos;
+          // The test runs to its own colon. Brackets and strings are tracked
+          // so a colon inside `case obj.k:` or `case ":"` is not mistaken for
+          // the one that ends the label.
+          let depthInTest = 0;
+          while (!scanner.eof()) {
+            const char = scanner.peek();
+            if (char === '"' || char === "'" || char === "`") {
+              // Skip the whole literal so a colon inside it is not read as the
+              // one that ends the label, then carry on looking for that colon.
+              scanner.pos += 1;
+              while (!scanner.eof() && scanner.peek() !== char) scanner.pos += scanner.peek() === "\\" ? 2 : 1;
+              scanner.pos += 1;
+              continue;
+            }
+            if ("([{".includes(char)) depthInTest += 1;
+            else if (")]}".includes(char)) depthInTest -= 1;
+            else if (char === ":" && depthInTest === 0) break;
+            else if ((char === "\n" || char === "\r") && depthInTest === 0) break;
+            scanner.pos += 1;
+          }
+          if (scanner.pos === testStart) scanner.error("NRS072", "Case needs a value to match", { start: caseStart });
+          test = parseExpression(scanner.src, scanner.filename, testStart, scanner.pos);
+          scanner.expect(":", "NRS072", "Expected ':' after a case test");
+        } else if (word === "default") {
+          // Two defaults is a typo the runtime would silently ignore, so it
+          // is rejected here where the author can still see both.
+          if (seenDefault) scanner.error("NRS072", "Switch already has a default", { start: caseStart });
+          seenDefault = true;
+          this.trivia();
+          scanner.expect(":", "NRS072", "Expected ':' after default");
+        } else {
+          scanner.error("NRS072", "Expected 'case' or 'default' inside a switch", { start: caseStart });
+        }
+
+        // Statements up to the next case, default or the closing brace. A
+        // case body is a sequence, not a block, so `case 1: return x` works
+        // without braces the way it does everywhere else.
+        const body = [];
+        for (;;) {
+          this.trivia();
+          const probe = scanner.pos;
+          if (scanner.peek() === "}") break;
+          const next = scanner.read(IDENTIFIER);
+          scanner.pos = probe;
+          if (next === "case" || next === "default") break;
+          if (scanner.eof()) scanner.error("NRS072", "Switch is never closed", { start });
+          body.push(this.statement(false, depth, caseNames));
+        }
+        cases.push({ type: "SwitchCase", test, body, start: caseStart, end: scanner.pos });
+      }
+
+      } finally { this.switchDepth -= 1; }
+
+      if (cases.length === 0) scanner.error("NRS072", "Switch needs at least one case", { start });
+      return { type: "SwitchStatement", discriminant, cases, start, end: scanner.pos };
     }
     if (kind === "throw") {
       const argumentStart = scanner.pos;

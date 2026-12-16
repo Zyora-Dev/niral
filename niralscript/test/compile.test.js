@@ -70,3 +70,54 @@ test("instances are isolated from one another", async () => {
   a.values.count = 99;
   assert.equal(b.values.count, 0, "a separate instance keeps its own state");
 });
+
+test("switch runs, falls through, breaks, and ends a function on every path", async () => {
+  const { instance } = await run([
+    'export function grade(score: number): string {',
+    '  switch (score) {',
+    '    case 1:',
+    '    case 2:',
+    '      return "low"',
+    '    case 3: { return "mid" }',
+    '    default: { return "high" }',
+    '  }',
+    '}',
+    'export function label(key: string): number {',
+    '  let found = 0',
+    '  switch (key) {',
+    '    case "a:b":',
+    '      found = 1',
+    '      break',
+    '    case "c":',
+    '      found = 2',
+    '      break',
+    '  }',
+    '  return found',
+    '}',
+  ].join("\n"));
+  assert.deepEqual([1, 2, 3, 9].map(instance.values.grade), ["low", "low", "mid", "high"]);
+  // A colon inside a string is not the one that ends the case label.
+  assert.deepEqual(["a:b", "c", "z"].map(instance.values.label), [1, 2, 0]);
+});
+
+test("enums emit frozen objects and number upward from the last explicit value", async () => {
+  const { instance } = await run([
+    'enum Color { Red, Green, Blue }',
+    'enum Status { Ok = "ok", Fail = "fail" }',
+    'enum Mixed { A = 5, B, C = 10, D }',
+    'export const colors = Color',
+    'export const states = Status',
+    'export const mixed = Mixed',
+    'export function pick(c: Color): string {',
+    '  switch (c) {',
+    '    case Color.Red: { return Status.Ok }',
+    '    default: { return Status.Fail }',
+    '  }',
+    '}',
+  ].join("\n"));
+  assert.deepEqual({ ...instance.values.colors }, { Red: 0, Green: 1, Blue: 2 });
+  assert.deepEqual({ ...instance.values.states }, { Ok: "ok", Fail: "fail" });
+  assert.deepEqual({ ...instance.values.mixed }, { A: 5, B: 6, C: 10, D: 11 });
+  assert.equal(Object.isFrozen(instance.values.colors), true);
+  assert.deepEqual([instance.values.pick(0), instance.values.pick(1)], ["ok", "fail"]);
+});

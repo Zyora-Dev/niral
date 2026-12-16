@@ -41,3 +41,34 @@ test("non-strict mode allows host-global results to flow", () => {
   const source = "export async function run(): Promise<number> {\n  const value = await Promise.resolve(41)\n  return value + 1\n}";
   checksOk(source, { globals: ["Promise"] });
 });
+
+test("a switch ends a function only when it has a default and every clause returns", () => {
+  checksOk('function f(n: number): string {\n switch (n) { case 1: { return "a" } default: { return "b" } }\n}');
+  // Without a default, a value matching nothing falls past the switch.
+  checksFail('function f(n: number): string {\n switch (n) { case 1: { return "a" } }\n}', /Expected string/);
+  // An empty clause falls through to the next one, which covers it.
+  checksOk('function f(n: number): string {\n switch (n) { case 1:\n case 2: { return "a" } default: { return "b" } }\n}');
+});
+
+test("a case that can never match the discriminant is reported", () => {
+  checksFail('function f(n: number): string {\n switch (n) { case "s": { return "a" } default: { return "b" } }\n}', /can never match/, { strictTypes: true });
+  checksOk('function f(v: string | number): number {\n switch (v) { case "a": { return 1 } case 2: { return 2 } default: { return 0 } }\n}', { strictTypes: true });
+});
+
+test("an enum name is both a value and a type of its members", () => {
+  checksOk('enum C { Red, Green }\nfunction f(c: C): number { return C.Red }', { strictTypes: true });
+  // Only the enum's own members satisfy its type.
+  checksFail('enum C { Red, Green }\nfunction f(): string { return C.Red }', /Expected string/, { strictTypes: true });
+});
+
+test("enums reject members a value could not hold", () => {
+  checksFail('enum C { Red, Red }\nfunction f(): number { return 1 }', /Duplicate enum member/);
+  checksFail('enum C { }\nfunction f(): number { return 1 }', /at least one member/);
+  checksFail('enum C { Red = 1 + 1 }\nfunction f(): number { return 1 }', /string or number literal/);
+  checksFail('function f(): number { enum C { Red }\n return 1 }', /module top level/);
+});
+
+test("break is valid in a switch, continue still needs a loop", () => {
+  checksOk('function f(n: number): number {\n let x = 0\n switch (n) { case 1: { x = 1\n break } }\n return x\n}');
+  checksFail('function f(n: number): string {\n switch (n) { case 1: { continue } default: { return "x" } }\n}', /continue is only valid inside a loop/);
+});
