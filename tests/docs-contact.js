@@ -140,7 +140,8 @@ export async function startContactTestApp() {
     mkdirSync(join(directory, "routes"));
     mkdirSync(join(directory, "lib"));
     mkdirSync(join(directory, "components"));
-    for (const component of ["SiteHeader", "SiteFooter", "Seo"]) copyFileSync(new URL(`../apps/docs/components/${component}.niral`, import.meta.url), join(directory, "components", `${component}.niral`));
+    // SiteFooter renders NiAI, so the footer cannot compile without it.
+    for (const component of ["SiteHeader", "SiteFooter", "Seo", "NiAI"]) copyFileSync(new URL(`../apps/docs/components/${component}.niral`, import.meta.url), join(directory, "components", `${component}.niral`));
     copyFileSync(new URL("../apps/docs/routes/contact.niral", import.meta.url), join(directory, "routes", "contact.niral"));
     copyFileSync(new URL("../apps/docs/lib/contact.js", import.meta.url), join(directory, "lib", "contact.js"));
     app = createDevServer({ root: directory, port: 0, watch: false });
