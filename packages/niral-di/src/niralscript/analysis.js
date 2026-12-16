@@ -31,6 +31,9 @@ export function decoratorExpressions(node) {
 export function analyzeNiralScript(program, { globals = [], moduleGlobals = globals, reserved = [], pureGlobals = [], pureMethods = {}, strictTypes = false, topLevelAwait = false, taintSources = [], taintExportedParams = false } = {}) {
   const bindings = [];
   const references = [];
+  // start offset -> most recently pushed reference's binding. Scanning
+  // `references` per assignment was quadratic: 48M comparisons on 40k lines.
+  const referenceByStart = new Map();
   const resolved = new WeakMap();
   const initializedPatternReads = new WeakSet();
   const declarations = new WeakMap();
@@ -87,6 +90,9 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       fail("NRS074", `Cannot read '${node.name}' before initialization`, token);
     }
     references.push({ node: token, binding, shorthand, localName: node.name });
+    // Assignment checking needs the LAST reference at a given start offset.
+    // Overwriting as we append keeps that without rescanning the whole list.
+    referenceByStart.set(token.start, binding);
     if (scope.initializedPatterns?.has(binding)) initializedPatternReads.add(node);
     resolved.set(node, binding);
     return binding;
@@ -158,7 +164,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
 
   function body(nodes, scope) {
     for (const node of nodes) {
-      if (node.id && !["ForOfStatement", "ForInStatement", "TypeAliasDeclaration", "InterfaceDeclaration"].includes(node.type)) declare(node.id, node.kind ?? ({ InputDeclaration: "input", StateDeclaration: "state", DerivedDeclaration: "derive", FunctionDeclaration: "function", ClassDeclaration: "class" })[node.type], scope, node.end, node);
+      if (node.id && !["ForOfStatement", "ForInStatement", "TypeAliasDeclaration", "InterfaceDeclaration"].includes(node.type)) declare(node.id, node.kind ?? ({ InputDeclaration: "input", StateDeclaration: "state", DerivedDeclaration: "derive", FunctionDeclaration: "function", ClassDeclaration: "class", EnumDeclaration: "const" })[node.type], scope, node.end, node);
     }
     for (const node of nodes) {
       if (node.type === "ExportNamedDeclaration" && node.source) {
@@ -227,6 +233,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       case "ExportNamedDeclaration":
       case "TypeAliasDeclaration":
       case "InterfaceDeclaration":
+      case "EnumDeclaration":
       case "BreakStatement":
       case "ContinueStatement":
         break;
@@ -312,6 +319,17 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
         expression(node.test, scope, false);
         block(node.body, scope);
         break;
+      case "SwitchStatement": {
+        expression(node.discriminant, scope, false);
+        // All cases share one scope, matching JavaScript, so a `let` declared
+        // in one case is visible to the ones after it.
+        const inner = { parent: scope, bindings: new Map(), depth: scope.depth, owner: scope.owner, async: scope.async, receiver: scope.receiver };
+        for (const clause of node.cases) {
+          if (clause.test) expression(clause.test, inner, false);
+          for (const child of clause.body) statement(child, inner);
+        }
+        break;
+      }
       case "LabeledStatement":
         statement(node.body, scope);
         break;
@@ -348,7 +366,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
           let target = leaf;
           while (target.type === "MemberExpression" || target.type === "ParenthesizedExpression") target = target.object ?? target.expression;
           if (target.type !== "Identifier") continue;
-          const binding = references.findLast(entry => entry.node.start === target.start)?.binding;
+          const binding = referenceByStart.get(target.start);
           if (!binding) continue;
           const direct = leaf.type === "Identifier";
           if (binding.kind === "derive" || (direct && !["state", "let", "parameter"].includes(binding.kind))) {
@@ -383,6 +401,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       case "ExportNamedDeclaration":
       case "TypeAliasDeclaration":
       case "InterfaceDeclaration":
+      case "EnumDeclaration":
       case "InputDeclaration":
       case "BreakStatement":
       case "ContinueStatement":
@@ -391,6 +410,8 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
         return node.modules ? [...node.modules, ...node.body] : node.body;
       case "BlockStatement":
         return node.body;
+      case "SwitchStatement":
+        return [node.discriminant, ...node.cases.flatMap(clause => [clause.test, ...clause.body].filter(Boolean))];
       case "FunctionDeclaration":
       case "FunctionExpression":
       case "MethodDefinition":
@@ -579,8 +600,12 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
   for (const assignment of assignments) {
     if (assignment.left.type === "Identifier") addSource(resolved.get(assignment.left), assignment.right);
   }
+  // Scanning `bindings` per pattern made this quadratic: a 40k-line file spent
+  // 120M comparisons here. The id -> binding map is built once instead.
+  const bindingById = new Map();
+  for (const binding of bindings) if (binding.id !== undefined && !bindingById.has(binding.id)) bindingById.set(binding.id, binding);
   function parameterSource(pattern, value) {
-    if (pattern) for (const { id } of patternBindings(pattern)) addSource(bindings.find(binding => binding.id === id), value);
+    if (pattern) for (const { id } of patternBindings(pattern)) addSource(bindingById.get(id), value);
   }
   for (const [pattern, value] of defaultSources) parameterSource(pattern, value);
   collectAccessors(program);

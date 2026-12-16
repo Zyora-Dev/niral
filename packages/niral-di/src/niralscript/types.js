@@ -263,7 +263,7 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
   }
   for (const owner of owners) {
     const scope = typeScopes.get(owner);
-    for (const node of owner.body) if (["TypeAliasDeclaration", "InterfaceDeclaration", "ClassDeclaration"].includes(node.type)) {
+    for (const node of owner.body) if (["TypeAliasDeclaration", "InterfaceDeclaration", "ClassDeclaration", "EnumDeclaration"].includes(node.type)) {
       if (scope.has(node.id.name)) fail(`Duplicate type '${node.id.name}'`, node.id);
       scope.set(node.id.name, node);
     }
@@ -316,6 +316,9 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
         if (!accepts(constraint, arg, false)) fail(`Type argument '${describe(arg)}' does not satisfy constraint '${describe(constraint)}'`, value);
       }
       if (alias.type === "ClassDeclaration") return classType(alias, "instance", [...argumentsMap.values()]);
+      // As a type, an enum is the union of its members' values, so only those
+      // values satisfy it.
+      if (alias.type === "EnumDeclaration") return merge(alias.members.map(member => ({ kind: "literal", value: member.value.value })));
       const shell = {};
       resolving.set(alias, shell);
       try {
@@ -558,6 +561,9 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
       const declaration = analysis.declarations.get(binding);
       if (["FunctionDeclaration", "FunctionExpression"].includes(declaration?.type)) return { kind: "function", node: declaration };
       if (declaration?.type === "ClassDeclaration" || declaration?.type === "ClassExpression") return classType(declaration, "constructor");
+      if (declaration?.type === "EnumDeclaration") {
+        return { kind: "object", properties: Object.fromEntries(declaration.members.map(member => [member.key.name, { kind: "literal", value: member.value.value }])) };
+      }
       let value = declaration?.init ? infer(declaration.init, seen) : UNKNOWN;
       if (declaration?.id) value = projectPattern(declaration.id, value, binding?.id, seen) ?? UNKNOWN;
       if (["let", "state"].includes(binding?.kind) || ["array", "object"].includes(value.kind)) value = widen(value);
@@ -674,6 +680,13 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     if (node.type === "BlockStatement") return node.body.some(terminates);
     if (node.type === "IfStatement") return terminates(node.consequent) && terminates(node.alternate);
     if (node.type === "TryStatement") return terminates(node.finalizer) || terminates(node.block) && (!node.handler || terminates(node.handler.body));
+    if (node.type === "SwitchStatement") {
+      // Without a default, a value matching nothing falls past the switch, so
+      // it cannot terminate. With one, every clause must terminate — except an
+      // empty clause, which falls through to the next and is covered there.
+      if (!node.cases.some(clause => !clause.test)) return false;
+      return node.cases.every(clause => clause.body.length === 0 || clause.body.some(terminates));
+    }
     return false;
   }
   function contracted(node, seen = new Set()) {
@@ -800,6 +813,22 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     if (node.type === "ForInStatement") annotate(node.id, { kind: "string" });
   });
   for (const owner of owners) flow(owner, new Map());
+  // A case test is compared against the discriminant, never assigned to it, so
+  // either direction fitting is enough. `case "s"` on a number matches nothing
+  // and is almost always a typo, so it is reported rather than left silent.
+  if (strictTypes) walk(program, node => {
+    if (node.type !== "SwitchStatement") return;
+    const discriminant = infer(node.discriminant);
+    if (discriminant.kind === "unknown") return;
+    for (const clause of node.cases) {
+      if (!clause.test) continue;
+      const test = infer(clause.test);
+      if (test.kind === "unknown") continue;
+      if (!accepts(discriminant, test, false, baseType) && !accepts(test, discriminant, false, baseType)) {
+        fail(`Case ${describe(test)} can never match ${describe(discriminant)}`, clause.test);
+      }
+    }
+  });
   if (strictTypes) walk(program, node => {
     if (node.type !== "MemberExpression") return;
     const receiver = infer(node.object);

@@ -172,6 +172,15 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
       case "ImportDeclaration":
       case "TypeAliasDeclaration":
       case "InterfaceDeclaration": break;
+      case "EnumDeclaration":
+        // Frozen, so an enum cannot be reassigned at runtime the way the type
+        // system assumes it cannot. The name goes through emit() so it picks up
+        // the same renaming its references do.
+        write("const ", node); emit(node.id);
+        write(` = Object.freeze({${node.members.map(member =>
+          `${JSON.stringify(member.key.name)}: ${JSON.stringify(member.value.value)}`
+        ).join(", ")}});`);
+        break;
       case "ExportNamedDeclaration":
         node.specifiers.forEach((specifier, index) => {
           if (index) write("\n");
@@ -245,6 +254,16 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
         write("while (", node); emit(node.test); write(") "); emit(node.body); break;
       case "DoWhileStatement":
         write("do ", node); emit(node.body); write(" while ("); emit(node.test); write(");"); break;
+      case "SwitchStatement":
+        write("switch (", node); emit(node.discriminant); write(") {");
+        for (const clause of node.cases) {
+          if (clause.test) { write("case "); emit(clause.test); write(":"); }
+          else write("default:");
+          for (const statement of clause.body) { write("\n"); emit(statement); }
+          write("\n");
+        }
+        write("}");
+        break;
       case "LabeledStatement": write(`${node.label.name}: `, node); emit(node.body); break;
       case "BreakStatement": write(node.label ? `break ${node.label.name};` : "break;", node); break;
       case "ContinueStatement": write(node.label ? `continue ${node.label.name};` : "continue;", node); break;

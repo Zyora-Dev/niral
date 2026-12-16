@@ -136,6 +136,12 @@ function emitProgram(program, options, direct) {
     switch (node.type) {
       case "TypeAliasDeclaration": return "";
       case "InterfaceDeclaration": return "";
+      case "EnumDeclaration":
+        // Frozen, so an enum cannot be reassigned at runtime the way the type
+        // system assumes it cannot.
+        return `const ${source(node.id)} = Object.freeze({${node.members.map(member =>
+          `${JSON.stringify(member.key.name)}: ${JSON.stringify(member.value.value)}`
+        ).join(", ")}});`;
       case "ImportDeclaration":
         if (node.typeOnly) return "";
         return node.specifiers.filter(specifier => analysis.imports.get(specifier).scope === analysis.root)
@@ -196,6 +202,10 @@ function emitProgram(program, options, direct) {
       case "ContinueStatement": return node.label ? `continue ${node.label.name};` : "continue;";
       case "IfStatement":
         return `if (${source(node.test)}\n) ${emit(node.consequent)}${node.alternate ? " else " + emit(node.alternate) : ""}`;
+      case "SwitchStatement":
+        return `switch (${source(node.discriminant)}\n) {${node.cases.map(clause =>
+          `${clause.test ? `case (${source(clause.test)}\n)` : "default"}: ${clause.body.map(statement => emit(statement)).join("\n")}`
+        ).join("\n")}\n}`;
       case "ReturnStatement":
         return node.argument ? `return (${source(node.argument)}\n);` : "return;";
       case "ThrowStatement":

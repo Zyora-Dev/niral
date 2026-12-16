@@ -39,9 +39,10 @@
     "prepare:docs": "node apps/docs/prepare.server.js",
     "sync:niralscript": "node scripts/sync-niralscript.mjs",
     "vendor:di": "node scripts/vendor-di.js",
-    "check:di": "node scripts/vendor-di.js --check",
+    "check:di": "node scripts/vendor-di.js --check && node scripts/bundle-di-compilers.js --check",
     "test": "node tests/run.js",
-    "test:release": "node scripts/vendor-di.js --check && node tests/release.js"
+    "test:release": "node scripts/vendor-di.js --check && node scripts/bundle-di-compilers.js --check && node tests/release.js",
+    "bundle:di": "node scripts/bundle-di-compilers.js"
   },
   "dependencies": {}
 }

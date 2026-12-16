@@ -110,7 +110,11 @@ function parseNodes(sc, comp, stop) {
 
 function parseText(sc) {
   const start = sc.pos;
-  const value = sc.readUntil("<", "{");
+  let value = sc.readUntil("<", "{");
+  // A `<` that begins no valid tag, or a `{` that begins no expression, stops
+  // readUntil where it already is. Taking the character as text guarantees the
+  // scanner advances: without it the parse loop reads nothing, forever.
+  if (value === "" && !sc.eof()) value = sc.src[sc.pos++];
   return n.text(value, start, sc.pos);
 }
 
