@@ -1,0 +1,293 @@
+<script>
+  /**
+   * niAI — the assistant, opened from a button that sits above the footer.
+   *
+   * It answers from the documentation, streaming as the model writes, and
+   * shows the pages each answer came from so a reader can check it rather
+   * than take it on trust. Two things a conversation often turns into — an
+   * offer to help, and wanting a person — are handled in the same panel
+   * rather than sending anyone away to find a form.
+   */
+  const icons = "https://cdn.jsdelivr.net/npm/lucide-static@0.468.0/icons/"
+  const WHATSAPP = "https://wa.me/918940189694?text=" + encodeURIComponent("Hi, I came from niral.site")
+
+  let open = $state(false)
+  let draft = $state("")
+  let turns = $state([])
+  let busy = $state(false)
+  let mode = $state("chat")
+  let form = $state({ name: "", email: "", message: "" })
+  let formNote = $state("")
+
+  const SUGGESTIONS = [
+    "What is Niral DI?",
+    "How do I install Studio?",
+    "Can I use Python on the server?",
+    "How fast is it compared to Next.js?",
+  ]
+
+  function toggle() {
+    open = !open
+  }
+
+  async function send(question) {
+    const asked = (question ?? draft).trim()
+    if (!asked || busy) return
+    draft = ""
+    busy = true
+    const id = Date.now()
+    turns = [...turns, { id, role: "user", text: asked }, { id: id + 1, role: "assistant", text: "", sources: [], streaming: true }]
+
+    const history = turns.slice(0, -2).filter(t => t.text).slice(-6).map(t => ({ role: t.role, content: t.text }))
+
+    try {
+      const response = await fetch("/niai", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ question: asked, history }),
+      })
+      if (!response.ok || !response.body) throw new Error("no stream")
+
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ""
+
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        buffer += decoder.decode(value, { stream: true })
+        const blocks = buffer.split("\n\n")
+        buffer = blocks.pop() ?? ""
+        for (const block of blocks) {
+          const event = /^event: (.+)$/m.exec(block)?.[1]
+          const raw = /^data: (.+)$/m.exec(block)?.[1]
+          if (!event || !raw) continue
+          let payload
+          try { payload = JSON.parse(raw) } catch { continue }
+          const last = turns[turns.length - 1]
+          let next = last
+          if (event === "thinking") next = last.text ? last : { ...last, thinking: true }
+          else if (event === "text") next = { ...last, thinking: false, text: last.text + payload.text }
+          else if (event === "done") next = { ...last, sources: payload.sources ?? [], streaming: false }
+          else if (event === "refused" || event === "error") next = { ...last, text: payload.message, streaming: false }
+          if (next !== last) turns = [...turns.slice(0, -1), next]
+        }
+      }
+      const last = turns[turns.length - 1]
+      if (last.streaming || !last.text) {
+        turns = [...turns.slice(0, -1), {
+          ...last,
+          streaming: false,
+          text: last.text || "niAI could not answer just now. The documentation is at /docs, and developer@niral.site reaches a person.",
+        }]
+      }
+    } catch {
+      const last = turns[turns.length - 1]
+      turns = [...turns.slice(0, -1), { ...last, streaming: false, text: "niAI could not be reached. The documentation is at /docs." }]
+    } finally {
+      busy = false
+    }
+  }
+
+  async function contribute(event) {
+    event.preventDefault()
+    formNote = "Sending…"
+    try {
+      const response = await fetch("/niai", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ intent: "contribute", ...form }),
+      })
+      const result = await response.json()
+      formNote = result.ok ? result.message : (result.error ?? "That did not send.")
+      if (result.ok) form = { name: "", email: "", message: "" }
+    } catch {
+      formNote = "That did not send. Email developer@niral.site instead."
+    }
+  }
+
+  function onKey(event) {
+    if (event.key === "Enter" && !event.shiftKey) { event.preventDefault(); send() }
+    if (event.key === "Escape") open = false
+  }
+</script>
+
+<button class="niai-launch" on:click={toggle} aria-expanded={open} aria-label="Ask niAI">
+  <img src={icons + "sparkles.svg"} alt="" width="19" height="19" />
+  <span>Ask niAI</span>
+</button>
+
+{#if open}
+  <section class="niai-overlay" aria-label="niAI">
+    <header class="niai-head">
+      <span class="niai-mark">ni<b>AI</b></span>
+      <div class="niai-head-actions">
+        <button class={mode === "chat" ? "niai-tab on" : "niai-tab"} on:click={() => mode = "chat"}>Ask</button>
+        <button class={mode === "contribute" ? "niai-tab on" : "niai-tab"} on:click={() => mode = "contribute"}>Contribute</button>
+        <a class="niai-tab" href={WHATSAPP} target="_blank" rel="noreferrer noopener">WhatsApp</a>
+        <button class="niai-close" on:click={toggle} aria-label="Close niAI">Close</button>
+      </div>
+    </header>
+
+    {#if mode === "contribute"}
+      <form class="niai-form" on:submit={contribute}>
+        <p>Tell us what you would like to work on and we will write back.</p>
+        <label>Name<input bind:value={form.name} required maxlength="100" /></label>
+        <label>Email<input type="email" bind:value={form.email} required maxlength="254" /></label>
+        <label>What interests you<textarea bind:value={form.message} required rows="5" maxlength="4000"></textarea></label>
+        <button type="submit">Send</button>
+        {#if formNote}<p class="niai-formnote">{formNote}</p>{/if}
+      </form>
+    {:else}
+      {#if turns.length === 0}
+        <div class="niai-empty">
+          <h2>Ask about <span>Niral</span>.</h2>
+          <div class="niai-suggest">
+            {#for suggestion of SUGGESTIONS key suggestion}
+              <button on:click={() => send(suggestion)}>{suggestion}</button>
+            {/for}
+          </div>
+        </div>
+      {:else}
+        <div class="niai-log">
+          {#for turn of turns key turn.id}
+            <article class={turn.role === "user" ? "niai-turn user" : "niai-turn"}>
+              {#if turn.thinking && !turn.text}
+                <p class="niai-thinking">niAI is thinking<span class="niai-caret"></span></p>
+              {:else}
+                <p>{turn.text}{#if turn.streaming}<span class="niai-caret"></span>{/if}</p>
+              {/if}
+              {#if turn.sources && turn.sources.length}
+                <div class="niai-sources">
+                  {#for source of turn.sources key source.url}
+                    <a href={source.url}>{source.heading}</a>
+                  {/for}
+                </div>
+              {/if}
+            </article>
+          {/for}
+        </div>
+      {/if}
+
+      <div class="niai-composer-wrap">
+        <div class="niai-composer">
+          <textarea bind:value={draft} on:keydown={onKey} rows="1" placeholder="Ask about Niral…" maxlength="1000" disabled={busy}></textarea>
+          <button class="niai-send" on:click={() => send()} disabled={busy || !draft.trim()} aria-label="Send">
+            <img src={icons + "arrow-up.svg"} alt="" width="16" height="16" />
+          </button>
+        </div>
+        <p class="niai-note">niAI answers from the documentation. Check the linked page before relying on it.</p>
+      </div>
+    {/if}
+  </section>
+{/if}
+
+<style>
+  /* A full-width overlay with the composer centred, the way a prompt box
+     reads: the conversation grows above it and the input stays where the eye
+     already is, rather than a chat window pinned to a corner. */
+  .niai-launch {
+    position: fixed; right: 20px; bottom: 20px; z-index: 60;
+    display: inline-flex; align-items: center; gap: 8px;
+    padding: 11px 17px; border-radius: 999px; cursor: pointer;
+    font: inherit; font-size: 14px; font-weight: 550;
+    color: #15092a; background: var(--gold, #f2b544); border: none;
+    box-shadow: 0 6px 22px #00000047;
+  }
+  .niai-launch:hover { background: #ffd184; }
+
+  .niai-overlay {
+    position: fixed; inset: 0; z-index: 61;
+    display: flex; flex-direction: column;
+    background: #0d0618f2;
+    backdrop-filter: blur(6px);
+  }
+
+  .niai-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    width: min(760px, calc(100vw - 32px)); margin: 0 auto; padding: 16px 0 12px;
+  }
+  .niai-mark { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+  .niai-mark b { color: var(--gold, #f2b544); font-weight: 600; }
+  .niai-head-actions { display: flex; align-items: center; gap: 6px; }
+  .niai-tab {
+    padding: 5px 12px; border-radius: 999px; cursor: pointer; text-decoration: none;
+    font: inherit; font-size: 12.5px; border: 1px solid #4d3875;
+    color: #c9bbe4; background: transparent;
+  }
+  .niai-tab:hover { color: #fff; border-color: var(--gold, #f2b544); }
+  .niai-tab.on { color: #15092a; background: var(--gold, #f2b544); border-color: transparent; }
+  .niai-close { padding: 5px 10px; border-radius: 8px; cursor: pointer; font: inherit; font-size: 13px; color: #c9bbe4; background: transparent; border: 1px solid #3a2a55; }
+  .niai-close:hover { color: #fff; border-color: var(--gold, #f2b544); }
+
+  /* The conversation sits above the composer and scrolls under it. */
+  .niai-log {
+    flex: 1; overflow-y: auto; width: min(760px, calc(100vw - 32px));
+    margin: 0 auto; padding: 8px 0 20px;
+    display: flex; flex-direction: column; gap: 22px;
+  }
+  .niai-turn p { margin: 0; font-size: 15px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .niai-turn.user { align-self: flex-end; max-width: 78%; padding: 10px 15px; border-radius: 14px 14px 3px 14px; background: #311c59; }
+  .niai-thinking { opacity: .6; font-style: italic; }
+  .niai-caret { display: inline-block; width: 7px; height: 15px; margin-left: 3px; vertical-align: -2px; background: var(--gold, #f2b544); animation: niai-blink 1s steps(2) infinite; }
+  @keyframes niai-blink { 50% { opacity: 0 } }
+
+  .niai-sources { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+  .niai-sources a { padding: 4px 10px; border-radius: 999px; font-size: 12px; text-decoration: none; color: #c9bbe4; border: 1px solid #3a2a55; }
+  .niai-sources a:hover { color: var(--gold, #f2b544); border-color: var(--gold, #f2b544); }
+
+  /* Before the first question the composer sits in the middle of the screen,
+     which is where someone looks when they have something to type. */
+  .niai-empty { flex: 1; display: flex; flex-direction: column; justify-content: center; width: min(760px, calc(100vw - 32px)); margin: 0 auto; gap: 26px; }
+  .niai-empty h2 { margin: 0; font-size: 28px; font-weight: 500; line-height: 1.3; text-align: center; }
+  .niai-empty h2 span { color: var(--gold, #f2b544); }
+
+  .niai-suggest { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .niai-suggest button {
+    padding: 12px 14px; border-radius: 11px; cursor: pointer;
+    font: inherit; font-size: 13.5px; text-align: left;
+    color: #c9bbe4; background: #ffffff08; border: 1px solid #3a2a55;
+  }
+  .niai-suggest button:hover { color: #fff; border-color: var(--gold, #f2b544); }
+
+  .niai-composer-wrap { flex: none; padding: 0 0 18px; }
+  .niai-composer {
+    display: flex; align-items: flex-end; gap: 10px;
+    width: min(760px, calc(100vw - 32px)); margin: 0 auto;
+    padding: 10px 10px 10px 16px; border-radius: 26px;
+    background: #1a0d33; border: 1px solid #4d3875;
+    box-shadow: 0 8px 30px #00000040;
+  }
+  .niai-composer:focus-within { border-color: var(--gold, #f2b544); }
+  .niai-composer textarea {
+    flex: 1; min-width: 0; resize: none; max-height: 180px;
+    padding: 7px 0; font: inherit; font-size: 15px; line-height: 1.55;
+    color: inherit; background: none; border: none;
+  }
+  .niai-composer textarea:focus { outline: none; }
+  .niai-send {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 34px; height: 34px; flex: none; border-radius: 50%; cursor: pointer;
+    border: none; color: #15092a; background: var(--gold, #f2b544);
+  }
+  .niai-send:disabled { opacity: .35; cursor: default; }
+
+  .niai-note { width: min(760px, calc(100vw - 32px)); margin: 10px auto 0; text-align: center; font-size: 11.5px; opacity: .55; }
+
+  .niai-form { width: min(560px, calc(100vw - 32px)); margin: 0 auto; display: flex; flex-direction: column; gap: 13px; padding: 20px 0; overflow-y: auto; }
+  .niai-form p { margin: 0; font-size: 14px; line-height: 1.6; opacity: .8; }
+  .niai-form label { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; opacity: .8; }
+  .niai-form input, .niai-form textarea {
+    padding: 10px 12px; border-radius: 10px; font: inherit; font-size: 14.5px;
+    color: inherit; background: #ffffff08; border: 1px solid #4d3875;
+  }
+  .niai-form input:focus, .niai-form textarea:focus { outline: none; border-color: var(--gold, #f2b544); }
+  .niai-form button { padding: 11px; border-radius: 11px; cursor: pointer; font: inherit; font-size: 14.5px; font-weight: 550; color: #15092a; background: var(--gold, #f2b544); border: none; }
+  .niai-formnote { font-size: 13px; opacity: .85; }
+
+  @media (max-width: 560px) {
+    .niai-launch { right: 12px; bottom: 12px; padding: 10px 14px; }
+    .niai-empty h2 { font-size: 22px; }
+    .niai-suggest { grid-template-columns: 1fr; }
+  }
+</style>

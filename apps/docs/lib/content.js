@@ -2504,8 +2504,8 @@ encrypted vault or an OS keychain.
   },
   "niral-di": {
     title: "Niral DI",
-    seoTitle: "Niral DI - Terminal Coding Agent, Install and Troubleshooting | Niral Docs",
-    description: "Install Niral DI standalone from npm or use it inside Niral. Set up a provider, learn every CLI command and flag, understand the approval model, and fix common problems.",
+    seoTitle: "Niral DI — Terminal AI Coding Agent | Niral Docs",
+    description: "Install Niral DI from npm or run it inside Niral. Set up a provider, learn every CLI command, and understand the approval model.",
     body: `
 DI is a coding agent that reads your project, edits it, and checks its own work.
 It runs on a model you choose and supply the key for: there is no default model,

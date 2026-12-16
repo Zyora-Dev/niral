@@ -1,6 +1,9 @@
 <script>
+  import NiAI from "./NiAI.niral"
   const icons = "https://cdn.jsdelivr.net/npm/lucide-static@0.468.0/icons/"
 </script>
+
+<NiAI />
 
 <footer class="site-footer" id="footer">
   <div class="footer-inner">
