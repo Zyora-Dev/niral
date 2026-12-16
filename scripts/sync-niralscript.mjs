@@ -32,13 +32,18 @@ const DIR_FILES = [
   "errors.js",
   "expressions.js",
   "modules.js",
-  "package.json",
   "parser.js",
   "scanner.js",
   "types.js",
 ];
+// Mirrored as a whole directory. Without this the standalone repo's CI runs
+// an older suite against a newer compiler, which passes while silently
+// dropping new tests.
+const DIR_TREES = ["test"];
 // Lives at the monorepo root but belongs at the standalone repo root.
 const ROOT_DOC = "NIRALSCRIPT.md";
+// package.json is deliberately absent above: the standalone repo owns its own
+// version and bench scripts, so copying the monorepo's would downgrade it.
 
 const args = process.argv.slice(2);
 const dryRun = args.includes("--dry-run");
@@ -55,7 +60,7 @@ function fail(message) {
 }
 
 // Verify every source file exists before touching the clone.
-for (const f of DIR_FILES) {
+for (const f of [...DIR_FILES, ...DIR_TREES]) {
   if (!existsSync(join(REPO_ROOT, "niralscript", f))) fail(`missing niralscript/${f}`);
 }
 if (!existsSync(join(REPO_ROOT, ROOT_DOC))) fail(`missing ${ROOT_DOC}`);
@@ -69,6 +74,9 @@ try {
 
   for (const f of DIR_FILES) {
     cpSync(join(REPO_ROOT, "niralscript", f), join(clone, f));
+  }
+  for (const dir of DIR_TREES) {
+    cpSync(join(REPO_ROOT, "niralscript", dir), join(clone, dir), { recursive: true });
   }
   cpSync(join(REPO_ROOT, ROOT_DOC), join(clone, ROOT_DOC));
 
