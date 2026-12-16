@@ -22,7 +22,7 @@ import {
 } from "node:fs";
 import { createHash } from "node:crypto";
 import { join, resolve, dirname, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { compileClient, collectServerExports, parseComponent } from "../compiler/codegen.js";
 import { stripTypes } from "../compiler/typescript.js";
 import { authPrelude } from "../server/rpc.js";
@@ -277,6 +277,20 @@ export function build({ root = ".", out } = {}) {
     )
   );
 
+  /* ── a release must run on a machine that is not this one ── */
+  // A path from the build machine baked into a release resolves only here:
+  // the build passes, the site serves locally, and the server 500s. That is
+  // how the cache/search/storage imports reached niral.site. Refuse first.
+  const leaks = machinePaths(release, [resolve(FRAMEWORK_DIR, ".."), resolve(root)]);
+  if (leaks.length) {
+    rmSync(stage, { recursive: true, force: true });
+    throw new Error(
+      `release would only run on this machine — it names local paths:\n` +
+      leaks.slice(0, 10).map(({ file, path }) => `  ${file}: ${path}`).join("\n") +
+      (leaks.length > 10 ? `\n  …and ${leaks.length - 10} more` : "")
+    );
+  }
+
   /* ── tamper-detection manifest: sha256 of every file in the release ── */
   writeIntegrity(release);
 
@@ -352,4 +366,30 @@ function staticFiles(dir) {
     }
   }
   return out.sort();
+}
+
+/**
+ * Absolute paths of the build machine that appear in a release's text files.
+ * Each hit is { file, path }, file relative to the release.
+ *
+ * A file:// URL is never legitimate in a release, so it always counts. A plain
+ * path counts only when it is deep enough to be unambiguous: an app built in
+ * /app has links like "/app/settings", which are routes, not leaks.
+ */
+export function machinePaths(dir, roots) {
+  const deep = path => path.split(/[\\/]/).filter(Boolean).length >= 3;
+  const needles = [...new Set(roots.flatMap(path => [pathToFileURL(path).href + "/", ...(deep(path) ? [path + "/"] : [])]))];
+  const hits = [];
+  const walk = (current) => {
+    for (const name of readdirSync(current)) {
+      const abs = join(current, name);
+      if (statSync(abs).isDirectory()) { walk(abs); continue; }
+      if (!/\.(m?js|cjs|json|html|css|map|txt|xml)$/.test(name)) continue;
+      const text = readFileSync(abs, "utf8");
+      const found = needles.find(needle => text.includes(needle));
+      if (found) hits.push({ file: relative(dir, abs).split(sep).join("/"), path: found });
+    }
+  };
+  walk(dir);
+  return hits;
 }

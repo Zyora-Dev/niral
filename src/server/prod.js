@@ -30,7 +30,7 @@ import { createJobRunner } from "./jobs.js";
 import { attachLive } from "./live.js";
 import { clusterEnabled, createPgBackplane } from "./backplane.js";
 import { loadHooks, applyHooks, checkRequiredEnv } from "./hooks.js";
-import { makeNonce, baseSecurityHeaders, htmlSecurityHeaders, MAX_RPC_ARGS, isServableFile, isSafeRequestPath } from "./security.js";
+import { makeNonce, baseSecurityHeaders, htmlSecurityHeaders, MAX_RPC_ARGS, isServableFile, isSafeRequestPath, setStrictTransport } from "./security.js";
 import { setSecureCookies } from "./session.js";
 import { logRequest, logError, healthPayload, makeLog } from "./observe.js";
 import { createShield } from "./shield.js";
@@ -64,7 +64,10 @@ export function createProdServer({ dist = "dist", port = 8199, secret, cwd, secu
   // project root: server-side storage (data/) lives here, SURVIVING deploys
   const projectRoot = cwd ?? resolve(dist, "..");
   globalThis.__niralProjectRoot = pathToFileURL(projectRoot + "/").href; // projectImport() base
-  if (secure ?? process.env.NIRAL_SECURE === "1") setSecureCookies(true);
+  if (secure ?? process.env.NIRAL_SECURE === "1") {
+    setSecureCookies(true);
+    setStrictTransport(true);
+  }
 
   /* ── Shield: in-process intrusion detection + response ── */
   const shieldLog = makeShieldLog();

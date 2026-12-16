@@ -4,6 +4,7 @@
  * Writes deploy/ into the project:
  *   setup.sh            ONE-TIME Linux server provisioning (node, systemd, nginx)
  *   deploy.sh           rsync app + framework to a server, build there, restart
+ *   smoke.mjs           page check deploy.sh runs on the server after a restart
  *   niral-app.service   systemd unit (auto-restart, env file, health-checked)
  *   niral-watchdog.service  independent guardian (separate process from the app)
  *   nginx.conf          reverse proxy w/ WebSocket upgrade for live channels
@@ -77,7 +78,65 @@ if [ "\$OK" != "OK" ]; then
   fi
   exit 1
 fi
+
+echo "→ page check — every route and sitemap URL must answer without a 5xx"
+# set -e would end the script on a failed check before it could roll back.
+SMOKE=\$(ssh "\$SERVER" "node - \$PORT \$APP_DIR/dist/releases/\$NEW" < "\$(dirname "\$0")/smoke.mjs") || true
+echo "  \$SMOKE"
+case "\$SMOKE" in
+  OK*) ;;
+  *)
+    echo "! new release \$NEW serves broken pages — rolling back to \${PREV:-previous}"
+    if [ -n "\$PREV" ]; then
+      ssh "\$SERVER" "node \$NIRAL_DIR/bin/niral.js rollback \$APP_DIR --to \$PREV || node \$NIRAL_DIR/bin/niral.js rollback \$APP_DIR" || true
+      ssh "\$SERVER" "sudo systemctl restart ${name}" || true
+    fi
+    exit 1
+    ;;
+esac
 echo "✓ deployed \$NEW"
+`;
+
+// Runs on the server, piped to `node -`. A release can be healthy and still
+// broken: on niral.site /@niral/health answered 200 while every /docs page
+// returned 500. So request the pages themselves — every route without a
+// parameter, plus every URL in the app's sitemap — and fail on any 5xx.
+const SMOKE_MJS = `// deploy/smoke.mjs — run by deploy.sh on the server after the health gate.
+// usage: node - <port> <release dir>   (the script arrives on stdin)
+import { readFileSync, existsSync } from "node:fs";
+import { join } from "node:path";
+
+const [port, release] = process.argv.slice(2);
+const base = "http://localhost:" + port;
+const manifest = JSON.parse(readFileSync(join(release, "manifest.json"), "utf8"));
+const paths = new Set(
+  manifest.routes
+    .filter(route => route.segments.every(segment => "static" in segment))
+    .map(route => route.pattern),
+);
+try {
+  const sitemap = await fetch(base + "/sitemap.xml");
+  if (sitemap.ok) {
+    for (const [, loc] of (await sitemap.text()).matchAll(/<loc>([^<]+)<\\/loc>/g)) {
+      try { paths.add(new URL(loc).pathname); } catch {}
+    }
+  }
+} catch {}
+
+const failed = [];
+for (const path of [...paths].slice(0, 300)) {
+  try {
+    const response = await fetch(base + path, { redirect: "manual" });
+    if (response.status >= 500) failed.push(response.status + " " + path);
+  } catch (error) {
+    failed.push("unreachable " + path);
+  }
+}
+if (failed.length) {
+  console.log("FAIL " + failed.length + " of " + paths.size + " pages\\n" + failed.slice(0, 20).join("\\n"));
+  process.exit(1);
+}
+console.log("OK " + paths.size + " pages");
 `;
 
 const SETUP_SH = (name) => `#!/usr/bin/env bash
@@ -324,6 +383,7 @@ export function initDeploy({ root }) {
   chmodSync(join(out, "setup.sh"), 0o755);
   writeFileSync(join(out, "deploy.sh"), DEPLOY_SH(name));
   chmodSync(join(out, "deploy.sh"), 0o755);
+  writeFileSync(join(out, "smoke.mjs"), SMOKE_MJS);
   writeFileSync(join(out, "niral-app.service"), SERVICE(name));
   writeFileSync(join(out, "niral-watchdog.service"), WATCHDOG_SERVICE(name));
   writeFileSync(join(out, "nginx.conf"), NGINX(name));
@@ -338,7 +398,7 @@ export function initDeploy({ root }) {
     2. copy deploy/ to the server and run:       bash deploy/setup.sh
        (installs node 22 + nginx, systemd unit, generates NIRAL_SECRET)
   every deploy after that:
-    ./deploy/deploy.sh          (rsync → build on server → restart → health check)
+    ./deploy/deploy.sh          (rsync → build on server → restart → health + page check)
   scale out later (optional):
     set NIRAL_CLUSTER=1 + NIRAL_DATABASE_URL in app.env, run niral-cluster@.service
     instances behind nginx-cluster.conf — see docs /docs/scaling`);

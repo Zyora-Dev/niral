@@ -3405,14 +3405,40 @@ test("security: prod ships CSP nonce, security headers, gzip, Secure cookies", a
     ok(res.headers.get("referrer-policy"), "referrer policy set");
     eq(res.headers.get("content-encoding"), "gzip", "big HTML compressed");
     ok(res.headers.get("set-cookie")?.includes("Secure"), "session cookie marked Secure");
+    eq(res.headers.get("strict-transport-security"), "max-age=31536000", "a secure server pins HTTPS");
     // assets compressed + nosniff too (index.js = the bundled runtime, big enough to gzip)
     const asset = await fetch(`http://localhost:${port}/assets/@niral/runtime/index.js`, { headers: { "accept-encoding": "gzip" } });
     eq(asset.headers.get("content-encoding"), "gzip", "asset gzip");
     eq(asset.headers.get("x-content-type-options"), "nosniff");
+    eq(asset.headers.get("strict-transport-security"), "max-age=31536000", "HSTS on assets too");
   } finally {
     prod.close();
     const { setSecureCookies } = await import("../src/server/session.js");
+    const { setStrictTransport } = await import("../src/server/security.js");
     setSecureCookies(false); // don't leak into other tests
+    setStrictTransport(false);
+  }
+  // Without the promise of HTTPS there is no HSTS, so a local `niral start`
+  // never pins localhost.
+  const { baseSecurityHeaders } = await import("../src/server/security.js");
+  eq(baseSecurityHeaders()["strict-transport-security"], undefined, "no HSTS unless secure");
+});
+
+test("build refuses a release that names the build machine's paths", async () => {
+  const { machinePaths } = await import("../src/build/build.js");
+  const { mkdtempSync, writeFileSync, mkdirSync, rmSync } = _fs;
+  const dir = mkdtempSync(join(_os.tmpdir(), "niral-leak-"));
+  try {
+    mkdirSync(join(dir, "server"));
+    // The import that took niral.site's docs to 500: resolvable only where it was built.
+    writeFileSync(join(dir, "server", "leak.js"), 'import { cache } from "file:///home/builder/niral/src/server/cache.js";');
+    writeFileSync(join(dir, "server", "route.js"), 'const link = "/app/settings";');
+    const hits = machinePaths(dir, ["/home/builder/niral", "/app"]);
+    eq(hits.length, 1, "only the file:// import counts");
+    eq(hits[0].file, "server/leak.js");
+    eq(machinePaths(dir, ["/app"]).length, 0, "a shallow root like /app is matched only as a URL, so routes are not leaks");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -5326,6 +5352,12 @@ test("niral deploy: generates the deployment kit (systemd + nginx + Dockerfile +
   ok(sh.includes("/@niral/health"), "post-deploy health check wired");
   ok(sh.includes("h.release===want"), "health gate waits for the NEW release to actually listen, not just systemd 'active'");
   ok(sh.includes("rollback") && sh.includes("--to"), "failed deploy auto-rolls back to the previous release");
+  // Health alone passed a release whose /docs pages all returned 500.
+  ok(existsSync(join(dir, "deploy", "smoke.mjs")), "deploy/smoke.mjs written");
+  ok(sh.includes("smoke.mjs") && sh.includes("serves broken pages"), "a release that serves 5xx pages is rolled back too");
+  ok(/SMOKE=.*\|\| true/.test(sh), "a failed page check reaches the rollback despite set -e");
+  const smoke = readFileSync(join(dir, "deploy", "smoke.mjs"), "utf8");
+  ok(smoke.includes("sitemap.xml") && smoke.includes(">= 500"), "page check covers sitemap URLs and fails on any 5xx");
   const nginx = readFileSync(join(dir, "deploy", "nginx.conf"), "utf8");
   ok(nginx.includes("Upgrade") && nginx.includes("upgrade"), "WebSocket upgrade for live channels");
   ok(readFileSync(join(dir, "app.env"), "utf8").includes("NIRAL_SECRET"), "env template demands a secret");

@@ -52,6 +52,15 @@ export function makeNonce() {
   return randomBytes(16).toString("base64");
 }
 
+// Set by the production server when it is told it sits behind HTTPS — the
+// same decision that marks session cookies Secure. HSTS sent over plain HTTP
+// is ignored by browsers, but sending it only when HTTPS is promised keeps a
+// local `niral start` from pinning localhost to HTTPS.
+let strictTransport = false;
+export function setStrictTransport(on) {
+  strictTransport = !!on;
+}
+
 /** Headers for every response (HTML or not). */
 export function baseSecurityHeaders() {
   const h = {
@@ -59,6 +68,9 @@ export function baseSecurityHeaders() {
     "referrer-policy": "strict-origin-when-cross-origin",
   };
   if (process.env.NIRAL_FRAME !== "off") h["x-frame-options"] = "DENY";
+  // One year, this host only. includeSubDomains would bind every subdomain to
+  // HTTPS too, which is not a choice a framework should make for an app.
+  if (strictTransport && process.env.NIRAL_HSTS !== "off") h["strict-transport-security"] = "max-age=31536000";
   return h;
 }
 
