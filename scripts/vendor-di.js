@@ -56,12 +56,16 @@ function toFramework(code) {
     );
 }
 
+// Git on Windows can check files out with CRLF, and toFramework matches on LF:
+// one rewrite then silently did nothing and --check called cli.js stale.
+const readText = (path) => readFileSync(path, "utf8").replace(/\r\n/g, "\n");
+
 let stale = [];
 for (const name of ENGINE) {
-  const vendored = toFramework(readFileSync(join(source, name), "utf8"));
+  const vendored = toFramework(readText(join(source, name)));
   // A file new to the package has no counterpart here yet: that is stale, not
   // an error.
-  const current = existsSync(join(target, name)) ? readFileSync(join(target, name), "utf8") : null;
+  const current = existsSync(join(target, name)) ? readText(join(target, name)) : null;
   if (vendored === current) continue;
   stale.push(name);
   if (!check) writeFileSync(join(target, name), vendored);
