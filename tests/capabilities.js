@@ -4,6 +4,22 @@ import { tmpdir } from "node:os";
 import { mkdtempSync, rmSync } from "node:fs";
 
 /**
+ * Run against a search index in its own directory. Pointing search elsewhere
+ * closes the file first: Windows refuses to delete a database that is open.
+ */
+async function withSearch(run) {
+  const { search } = await import("../src/server/search.js");
+  const dir = mkdtempSync(join(tmpdir(), "niral-search-"));
+  search.configure({ path: join(dir, "test.db") });
+  try {
+    await run(search);
+  } finally {
+    search.configure({ path: ":memory:" });
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/**
  * Caching, search, storage and rate limiting.
  *
  * Each of these fails quietly when it is wrong: a cache that never expires, a
@@ -61,52 +77,36 @@ export function registerCapabilityTests(test) {
     assert.equal(computed, 2);
   });
 
-  test("search: words are found, and absent words are not", async () => {
-    const { search } = await import("../src/server/search.js");
-    const dir = mkdtempSync(join(tmpdir(), "niral-search-"));
-    search.configure({ path: join(dir, "test.db") });
+  test("search: words are found, and absent words are not", () => withSearch(async (search) => {
     await search.index("docs", { id: 1, title: "The compiler", body: "Compiler-first components." });
     await search.index("docs", { id: 2, title: "Deployment", body: "Deploy to your own server." });
 
     assert.equal((await search("docs", "compiler")).length, 1);
     assert.equal((await search("docs", "deploy")).length, 1);
     assert.equal((await search("docs", "nothing here at all")).length, 0);
-    rmSync(dir, { recursive: true, force: true });
-  });
+  }));
 
-  test("search: every word must appear, not any of them", async () => {
-    const { search } = await import("../src/server/search.js");
-    const dir = mkdtempSync(join(tmpdir(), "niral-search-"));
-    search.configure({ path: join(dir, "test.db") });
+  test("search: every word must appear, not any of them", () => withSearch(async (search) => {
     await search.index("docs", { id: 1, title: "A", body: "compiler and reactivity" });
     await search.index("docs", { id: 2, title: "B", body: "compiler only" });
     // Searching two words and getting back documents with either is rarely
     // what was meant.
     assert.equal((await search("docs", "compiler reactivity")).length, 1);
-    rmSync(dir, { recursive: true, force: true });
-  });
+  }));
 
-  test("search: indexing the same id twice replaces rather than duplicates", async () => {
-    const { search } = await import("../src/server/search.js");
-    const dir = mkdtempSync(join(tmpdir(), "niral-search-"));
-    search.configure({ path: join(dir, "test.db") });
+  test("search: indexing the same id twice replaces rather than duplicates", () => withSearch(async (search) => {
     await search.index("docs", { id: 7, title: "First", body: "original text" });
     await search.index("docs", { id: 7, title: "Second", body: "original text" });
     assert.equal(search.stats("docs").documents, 1);
     assert.equal((await search("docs", "original"))[0].title, "Second");
-    rmSync(dir, { recursive: true, force: true });
-  });
+  }));
 
-  test("search: a query full of operators is a query, not a syntax error", async () => {
-    const { search } = await import("../src/server/search.js");
-    const dir = mkdtempSync(join(tmpdir(), "niral-search-"));
-    search.configure({ path: join(dir, "test.db") });
+  test("search: a query full of operators is a query, not a syntax error", () => withSearch(async (search) => {
     await search.index("docs", { id: 1, title: "C++ guide", body: "about c++ and other things" });
     for (const query of ['"unclosed', "AND OR NOT", "* ( )", ""]) {
-      assert.doesNotReject(search("docs", query), `threw on: ${query}`);
+      await assert.doesNotReject(search("docs", query), `threw on: ${query}`);
     }
-    rmSync(dir, { recursive: true, force: true });
-  });
+  }));
 
   test("storage: a signed URL carries a signature and never the secret", async () => {
     const { signedUrl, storageConfigured } = await import("../src/server/storage.js");
