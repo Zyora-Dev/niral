@@ -3,7 +3,7 @@
   "displayName": "Niral DI",
   "description": "Niral DI \u2014 Developer Intelligence: an agentic AI coding assistant in your sidebar, running on the model and key you choose. Reads your project, edits it, verifies its own work, and asks before every change.",
   "icon": "icon.png",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "publisher": "ZyoraLabs",
   "license": "MIT",
   "homepage": "https://niral.site/di",
@@ -168,6 +168,6 @@
     }
   },
   "dependencies": {
-    "niral-di": "^0.3.0"
+    "niral-di": "^0.3.1"
   }
 }

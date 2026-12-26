@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.3.1
+
+- Engine updated to niral-di 0.3.1.
+- Fixed a hang: a `.niral` file with a stray `<` or `{` could freeze DI while
+  it checked the file. It now reports the error.
+- The checker knows `cache`, `search`, `storage` and `limit`, rather than
+  reporting them as unknown names.
+- NiralScript checks understand `switch` and `enum`.
+
 ## 0.3.0
 
 - Engine updated to niral-di 0.3.0, which adds four tools.
