@@ -1348,7 +1348,7 @@ test("NiralScript collections preserve execution order, diagnostics and module s
     "state count = 0\nfunction sum() { for (const value of [1]) { count += value } return count }\nderive result = sum()",
     "const items = [1]\nfor (const item of items) { const first = read(); const later = 1; function read() { return later } }",
   ]) assert.throws(() => compileNiralScript(source), /cycle|provably pure|cannot mutate|initialization|unproven method/);
-  for (const source of ["const [...rest, last] = []", "const { ...rest, last } = {}", "const run = (...args, last) => args", "for (let value of []) value = 1", "state [value] = [1]"]) assert.throws(() => parseNiralScript(source), NiralScriptError);
+  for (const source of ["const [...rest, last] = []", "const { ...rest, last } = {}", "const run = (...args, last) => args", "state [value] = [1]"]) assert.throws(() => parseNiralScript(source), NiralScriptError);
   const source = "const items = [1]\nderive result = items.map(value => missing)";
   assert.throws(() => compileNiralScript(source, "callback.nrs"), error => error.filename === "callback.nrs" && error.line === 2 && source.slice(error.start, error.end) === "missing");
 });
@@ -1499,7 +1499,7 @@ test("NiralScript standalone CLI checks copied sources without the framework", (
       assert.equal(failure.status, 1, file);
       assert.equal(JSON.parse(failure.stdout).diagnostics[0].code, "NRS077", file);
     }
-    for (const specifier of ["../outside.nrs", "./link.nrs", "./linked/outside.nrs", "./missing.nrs", "./directory.nrs", "./base.js", "package", "https://example.invalid/base.nrs", "./base.nrs?raw", "./%62ase.nrs", ".\\base.nrs"]) {
+    for (const specifier of ["../outside.nrs", "./link.nrs", "./linked/outside.nrs", "./missing.nrs", "./directory.nrs", "./base.js", "not a package", "https://example.invalid/base.nrs", "./base.nrs?raw", "./%62ase.nrs", ".\\base.nrs"]) {
       writeFileSync(join(project, "entry.nrs"), `import { base } from ${JSON.stringify(specifier)}`);
       const failure = check("entry.nrs", "--json");
       assert.equal(failure.status, 1, specifier);
@@ -1669,8 +1669,8 @@ test("NiralScript parses named module imports and exported declarations", () => 
     assert.equal(parseNiralScript(`import { base } from "./math.nrs"${separator}const answer = base`).body.length, 2);
   }
   for (const script of [
-    'import thing from "./math.nrs"', 'import * as math from "./math.nrs"',
-    'export default 1', 'export state count = 0', 'export let count = 0',
+    'import thing, from "./math.nrs"', 'import * from "./math.nrs"', 'import { default } from "./math.nrs"',
+    'export default 1\nexport default 2', 'export state count = 0', 'export let count = 0',
     'export { value }', 'function read() { import { value } from "./math.nrs" }',
     'function read() { export const value = 1 }',
     'import { base } from "./math.nrs" const answer = base',
@@ -2011,7 +2011,7 @@ test("NiralScript parses operator precedence rather than accepting raw expressio
   assert.equal(init.left.left.right.operator, "*");
   assert.equal(init.right.type, "UnaryExpression");
   assert.equal(parseNiralScript("const value = new Thing()").body[0].init.type, "NewExpression");
-  for (const expression of ["1 +", "1 2", "count = 2", "count++", "new", "() =>"]) {
+  for (const expression of ["1 +", "1 2", "count = 2", "count++ 1", "1++", "new", "() =>"]) {
     assert.throws(() => parseNiralScript(`state value = ${expression}`, "invalid.nrs"), { code: "NRS071" }, expression);
   }
 });
@@ -2074,11 +2074,11 @@ test("NiralScript decodes literals and parses nested template interpolations", (
 test("NiralScript rejects malformed literals and syntax outside the expression subset", () => {
   for (const expression of [
     "a == b", "a != b", "a ??", "a?.", "a, b", "a += 1",
-    "++a", "[1,,2]", "[...]", "{...}", "{[key]: 1}", "{get x() {}}",
+    "++1", "[1,,2]", "[...]", "{...}", "{[key]}", "{get x(a) {}}", "{set x() {}}", "{async x: 1}", "{*x: 1}", "delete a.b",
     "{true}", "{x:}", "{__proto__: null, '__proto__': null}", "fn(,)", "fn(1 2)",
     "record[]", "record.", "a ? b", "a ? : b", "(1, 2)", "1e+", "01", "0b", "0x", "0o9",
     '"\\xGG"', '"\\uXYZW"', '"\\u{110000}"', '"\\1"', '"\\08"', "`bad ${1 +}`",
-    "/pattern/", "await", "typeof",
+    "/pattern", "/(/", "/a/zz", "await", "typeof",
     "1 + () => 2", "!() => 1", "() => {}()", "fn(...)",
   ]) assert.throws(() => parseNiralScript(`state value = ${expression}`, "bad.nrs"), { code: "NRS071" }, expression);
   const source = "// header\r\nstate count = 1\r\nderive value = (\r\n  count + * 2\r\n)";
@@ -2205,12 +2205,12 @@ test("NiralScript executes generated modules with identical DOM and string SSR",
 
 test("NiralScript rejects unsupported statements and malformed blocks", () => {
   for (const script of [
-    "return 1", "if true {}", "if (true) call()", "if (true) {} else call()",
+    "return 1", "if true {}", "if (true) let value = 1", "if (true) {} else const value = 1", "if (true);",
     "function run() {", "function run(...args, last) {}", "function run(arg =) {}",
     "function run() { state local = 1 }", "if (true) { derive local = 1 }",
-    "let value = 1\nconst invalid = value++", "let value = 1\nvalue = other = 2",
+    "const value", "let [value]", "let value = 1\nvalue = other = 2",
     "1 + 2", "(1 + 2) = 3", "function run() { return 1 +\n 2 }",
-    "while (true) call()", "for (;;) call()", "const value = 1, another = 2",
+    "while (true) function run() {}", "for (;;) class A {}", "const value = 1, another", "delete value",
   ]) assert.throws(() => parseNiralScript(script), error => error instanceof NiralScriptError, script);
   const script = "function call() { return 1 }\ncall()\n(call)()";
   const lowered = lowerNiralScript(script);
@@ -2760,4 +2760,53 @@ test("NiralScript editor support covers switch and enums", () => {
   const keywords = nrsCompletions("", 0, "/x.nrs").map(item => item.label);
   for (const word of ["switch", "case", "default", "enum"]) assert.ok(keywords.includes(word), word);
   assert.match(nrsHover("switch", 2, "/x.nrs"), /case matching a value/);
+});
+
+test("components import JavaScript, TypeScript, components and NiralScript in dev and releases", async () => {
+  const { build } = await import("../src/build/build.js");
+  const { createProdServer } = await import("../src/server/prod.js");
+  const { createDevServer } = await import("../src/dev/server.js");
+  const directory = mkdtempSync(join(tmpdir(), "niral-imports-"));
+  const write = (path, text) => { mkdirSync(join(directory, path, ".."), { recursive: true }); writeFileSync(join(directory, path), text); };
+  const previousRoot = globalThis.__niralProjectRoot;
+  try {
+    // Modules that import each other, single quotes, and text that only looks like an import.
+    write("lib/chain.js", "import { base } from './deep.js'\nexport { sub } from \"./sub.ts\";\nexport const more = n => n + base;\nexport const sample = 'import x from \"./not-real.js\"';");
+    write("lib/deep.js", 'import { more } from "./chain.js"; export const base = 100; export const lazy = () => more;');
+    write("lib/sub.ts", "export const sub = (a: number, b: number): number => a - b;");
+    write("lib/tools.nrs", 'import { more } from "./chain.js"\nexport enum Mode { On, Off }\nexport const plus = (a: number): number => more(a) as number\nexport default function name(m: Mode): string { return m === Mode.On ? "on" : "off" }');
+    write("components/Card.niral", "<script>let { text } = $props</script><b>{text}</b>");
+    write("routes/index.niral", '<script>\nimport { more, sub, sample } from "../lib/chain.js"\nconst note = `from "./also-not-real.js"`\nlet n = $state(more(1) + sub(3, 1))\n</script><p>{n} {sample.length} {note.length}</p>');
+    write("routes/nrs.niral", '<script lang="niralscript">\nimport * as tools from "../lib/tools.nrs"\nimport name from "../lib/tools.nrs"\nimport { sub } from "../lib/sub.ts"\nimport Card from "../components/Card.niral"\nstate n = tools.plus(1) + sub(5, 2)\nfunction load() { import("../lib/sub.ts").then(m => { n = m.sub(9, 1) }) }\n</script><p>{name(tools.Mode.Off)} {n}</p><Card text={"card " + n} /><button on:click={load}>go</button>');
+    build({ root: directory });
+    const compiled = readFileSync(join(directory, "dist/current/assets/routes/nrs.js"), "utf8");
+    assert.match(compiled, /import\("\.\.\/lib\/sub\.js"\)/, "a dynamic import points at the compiled file");
+    for (const app of [createDevServer({ root: directory, port: 0, watch: false }), createProdServer({ dist: join(directory, "dist"), port: 0 })]) {
+      const port = await new Promise(accept => app.listen(accept));
+      try {
+        const html = async path => { const response = await fetch(`http://localhost:${port}${path}`); assert.equal(response.status, 200, path); return (await response.text()).replace(/<!--.*?-->/g, ""); };
+        assert.match(await html("/"), /<p[^>]*>103 29 25<\/p>/);
+        const page = await html("/nrs");
+        assert.match(page, /<p[^>]*>off 104<\/p>/);
+        assert.match(page, /<b[^>]*>card 104<\/b>/);
+      } finally { app.close(); }
+    }
+    // A browser cannot load a package on its own, so this fails when compiled rather than on the page.
+    for (const [specifier, expected] of [["react", /npm package/], ["../lib/missing.js", /existing, non-private file/], ["../lib/secret.server.js", /non-private/], ["../lib/data.json", /Components import/]]) {
+      write("lib/secret.server.js", "export const x = 1");
+      write("routes/bad.niral", `<script lang="niralscript">\nimport { x } from "${specifier}"\nconst y = x\n</script><p>{y}</p>`);
+      assert.throws(() => build({ root: directory }), error => error.code === "NIRAL077" && expected.test(error.message), specifier);
+    }
+  } finally {
+    globalThis.__niralProjectRoot = previousRoot;
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("import scanning reads statements, not text", async () => {
+  const { staticImports, rewriteImports, rewriteDynamicImports } = await import("../src/server/endpoint-modules.js");
+  const code = `import a from "./a.js"\nimport './b.js'\nexport { c } from "./c.ts"\nimport d from "pkg"\n// import x from "./no1.js"\nconst s = 'from "./no2.js"', t = \`import y from "./no3.js"\`, u = "from './no4.js'"`;
+  assert.deepEqual(staticImports(code).map(({ specifier, importable }) => [specifier, importable]), [["./a.js", true], ["./b.js", true], ["./c.ts", true], ["pkg", false]]);
+  assert.equal(rewriteImports('import a from "./a.ts"\nimport b from "b"', ({ importable }) => importable ? "./a.js" : null), 'import a from "./a.js"\nimport b from "b"');
+  assert.equal(rewriteDynamicImports("import('./a.ts'); import(\"./keep.js\")", specifier => specifier === "./a.ts" ? "./a.js" : null), 'import("./a.js"); import("./keep.js")');
 });

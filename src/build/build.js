@@ -27,7 +27,7 @@ import { compileClient, collectServerExports, parseComponent } from "../compiler
 import { stripTypes } from "../compiler/typescript.js";
 import { authPrelude } from "../server/rpc.js";
 import { scanRoutes, scanEndpoints, layoutChain } from "../server/router.js";
-import { collectEndpointModules, writeEndpointModules, moduleSpecifiers } from "../server/endpoint-modules.js";
+import { collectEndpointModules, writeEndpointModules, moduleSpecifiers, rewriteDynamicImports, rewriteImports } from "../server/endpoint-modules.js";
 import { DEFAULT_SHELL } from "../server/page.js";
 import { writeBundledRuntime } from "./bundle-runtime.js";
 import { LANG_EXT } from "../server/polyglot.js";
@@ -90,6 +90,8 @@ export function build({ root = ".", out } = {}) {
     if (srcRel.endsWith(".ts")) {
       // plain TS module dependency — strip types, ship as JS
       code = stripTypes(source);
+    } else if (/\.(js|mjs)$/.test(srcRel)) {
+      code = source;
     } else {
       ast = parseComponent(source, srcRel);
       const depth = srcRel.split("/").length - 1;
@@ -103,11 +105,17 @@ export function build({ root = ".", out } = {}) {
     }
     // child components/modules: enqueue + point the import at the compiled .js neighbour
     const deps = [];
-    code = code.replace(/from\s+"(\.\.?\/[^"]+)\.(niral|jsx|tsx|ts)"/g, (_m, spec, extM) => {
-      const childRel = relative(dir, resolve(dirname(abs), `${spec}.${extM}`)).split(sep).join("/");
+    const compiledPath = (specifier) => {
+      const childRel = relative(dir, resolve(dirname(abs), specifier)).split(sep).join("/");
+      if (endpointFiles.has(childRel) || /\.server\.(js|mjs|ts)$/.test(specifier)) throw new Error(`Client module ${srcRel} imports private endpoint code: ${specifier}`);
       queue.push(childRel);
       deps.push(childRel);
-      return `from "${spec}.js"`;
+      return specifier.replace(/\.(niral|jsx|tsx|ts)$/, ".js");
+    };
+    code = rewriteImports(code, ({ specifier, importable }) => !importable || specifier.endsWith("/@niral/runtime/index.js") ? null : compiledPath(specifier));
+    code = rewriteDynamicImports(code, (specifier) => {
+      const target = resolve(dirname(abs), specifier);
+      return target.startsWith(dir + sep) && existsSync(target) ? compiledPath(specifier) : null;
     });
     for (const spec of moduleSpecifiers(code)) {
       if (spec.startsWith(".")) {

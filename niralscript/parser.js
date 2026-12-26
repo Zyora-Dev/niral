@@ -8,13 +8,17 @@ export { NiralScriptError } from "./errors.js";
 export { analyzeNiralScript } from "./analysis.js";
 
 const IDENTIFIER = /[A-Za-z_$][\w$]*/y;
+// Class members keyed by these take part in iteration, disposal and conversion.
+const WELL_KNOWN_SYMBOLS = new Set(["iterator", "asyncIterator", "dispose", "asyncDispose", "hasInstance", "toPrimitive", "toStringTag"]);
 
 export function parseNiralScript(code, filename = "<anonymous>") {
   const parser = new StatementParser(code, filename);
   const reads = typeReadCount();
   const body = parser.body(true, 0);
   const typed = typeReadCount() > reads;
-  return { type: "Program", body, source: code, filename, typed, start: 0, end: code.length };
+  // Linking a program without imports is skipped, unless an import() may need its path resolved.
+  const dynamicImports = /\bimport\s*\(/.test(code);
+  return { type: "Program", body, source: code, filename, typed, ...(dynamicImports ? { dynamicImports } : {}), start: 0, end: code.length };
 }
 
 export class StatementParser {
@@ -56,7 +60,7 @@ export class StatementParser {
     const body = [];
     this.trivia();
     while (!this.scanner.eof() && (topLevel || this.scanner.peek() !== "}")) {
-      body.push(this.statement(topLevel, depth, names));
+      if (!this.scanner.eat(";")) body.push(...[this.statement(topLevel, depth, names)].flat());
       this.trivia();
     }
     return body;
@@ -75,7 +79,7 @@ export class StatementParser {
   annotation() {
     const parser = new ExpressionParser(this.scanner.src, this.scanner.filename, this.scanner.pos, this.scanner.src.length);
     const annotation = parser.annotation();
-    if (annotation) this.scanner.pos = annotation.end;
+    if (annotation) this.scanner.pos = parser.lastEnd;
     return annotation;
   }
 
@@ -87,6 +91,53 @@ export class StatementParser {
     const body = this.body(false, depth, names);
     scanner.expect("}", "NRS072", "Expected '}' after statement block");
     return { type: "BlockStatement", body, start, end: scanner.pos };
+  }
+
+  // The body of an if or loop: a block, or one statement standing for a block.
+  branch(depth) {
+    this.trivia();
+    const scanner = this.scanner;
+    if (scanner.peek() === "{") return this.block(depth);
+    const start = scanner.pos;
+    const word = scanner.read(IDENTIFIER);
+    scanner.pos = start;
+    if (scanner.eof() || [";", "}"].includes(scanner.peek())) scanner.error("NRS072", "Expected a statement or a braced block", { start });
+    if (["const", "let", "state", "derive", "input", "function", "class", "enum", "type", "interface", "import", "export"].includes(word)) {
+      scanner.error("NRS072", `A '${word}' declaration here needs a braced block`, { start });
+    }
+    const statement = this.statement(false, depth, new Set());
+    if (Array.isArray(statement) || ["FunctionDeclaration", "ClassDeclaration", "VariableDeclaration"].includes(statement.type)) scanner.error("NRS072", "A declaration here needs a braced block", { start });
+    return { type: "BlockStatement", bare: true, body: [statement], start: statement.start, end: statement.end };
+  }
+
+  // One or more `name = value` parts of a let or const. Each becomes its own
+  // declaration; the second and later ones start at the comma before them.
+  declarators(kind, start, names) {
+    const scanner = this.scanner;
+    const list = [];
+    for (let from = start; ;) {
+      const id = this.pattern(names);
+      const typeAnnotation = this.annotation();
+      if (typeAnnotation) id.typeAnnotation = typeAnnotation;
+      const bindingEnd = scanner.pos;
+      const label = id.name ?? "this pattern";
+      this.trivia();
+      const next = scanner.peek();
+      if (next !== "=" && kind === "let" && id.type === "Identifier" && (scanner.eof() || [",", ";", "}"].includes(next) || /[\r\n]/.test(scanner.src.slice(bindingEnd, scanner.pos)))) {
+        if (next !== "," && next !== ";") scanner.pos = bindingEnd;
+        const more = next === ",";
+        list.push({ type: "VariableDeclaration", kind, id, init: null, start: from, end: more ? scanner.pos : (scanner.eat(";"), scanner.pos) });
+        if (!more) return list;
+        from = scanner.pos++;
+        continue;
+      }
+      scanner.expect("=", "NRS070", "Expected '=' after binding");
+      if (scanner.peek() === "=" || scanner.peek() === ">") scanner.error("NRS070", `Expected an initializer after '=' for '${label}'`);
+      const init = this.initializer(label, from, true);
+      if (scanner.peek() !== ",") { scanner.eat(";"); list.push({ type: "VariableDeclaration", kind, id, init, start: from, end: scanner.pos }); return list; }
+      list.push({ type: "VariableDeclaration", kind, id, init, start: from, end: scanner.pos });
+      from = scanner.pos++;
+    }
   }
 
   // A function or static block starts afresh: `break`, `continue` and labels
@@ -102,7 +153,7 @@ export class StatementParser {
   }
 
   // Shared tail of `function f(...)` declarations and `function (...)` expressions.
-  functionRest(start, depth, id, async, type) {
+  functionRest(start, depth, id, async, type, generator = false) {
     const scanner = this.scanner;
     this.trivia();
     const genericParser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
@@ -128,16 +179,18 @@ export class StatementParser {
     }
     params.forEach(collectNames);
     const body = this.isolated(() => this.block(depth + 1, parameterNames));
-    return { type, ...(async ? { async: true } : {}), ...(returnType ? { returnType } : {}), ...(typeParameters ? { typeParameters } : {}), id, params, body, start, end: body.end };
+    return { type, ...(async ? { async: true } : {}), ...(generator ? { generator: true } : {}), ...(returnType ? { returnType } : {}), ...(typeParameters ? { typeParameters } : {}), id, params, body, start, end: body.end };
   }
 
   // Named expressions keep their own name in scope so they can recurse.
   functionExpression(start, async) {
     const scanner = this.scanner;
     this.trivia();
+    const generator = scanner.eat("*");
+    this.trivia();
     const nameStart = scanner.pos;
     const id = scanner.peek() === "(" || scanner.peek() === "<" ? null : this.name(new Set(), nameStart);
-    return this.functionRest(start, 0, id, async, "FunctionExpression");
+    return this.functionRest(start, 0, id, async, "FunctionExpression", generator);
   }
 
   classDeclaration(start, depth, names, optional = false) {
@@ -192,18 +245,26 @@ export class StatementParser {
         }
         key = parser.take();
       }
-      if (key.value === "async" && ["identifier", "#", "["].includes(parser.peek().kind)) { async = true; key = parser.take(); }
+      if (key.value === "async" && ["identifier", "#", "[", "*"].includes(parser.peek().kind)) { async = true; key = parser.take(); }
+      const generator = key.kind === "*";
+      if (generator) key = parser.take();
       if (["get", "set"].includes(key.value) && ["identifier", "#", "["].includes(parser.peek().kind)) { kind = key.value; key = parser.take(); }
       if (async && kind !== "method") parser.error("Accessors cannot be async", key.start);
       if (key.kind === "#") { const privateName = parser.expect("identifier"); key = { ...privateName, value: "#" + privateName.value, start: key.start }; }
       if (key.kind === "[") {
+        const opening = key;
         key = parser.take();
-        if (!["string", "number"].includes(key.kind)) parser.error("Computed class names require a string or number literal", key.start);
+        if (key.kind === "identifier" && key.value === "Symbol" && parser.eat(".")) {
+          const symbol = parser.expect("identifier");
+          if (!WELL_KNOWN_SYMBOLS.has(symbol.value)) parser.error(`Unknown symbol 'Symbol.${symbol.value}'`, symbol.start);
+          key = { kind: "identifier", value: `[Symbol.${symbol.value}]`, start: opening.start, end: symbol.end, symbol: true };
+        }
+        if (!key.symbol && !["string", "number"].includes(key.kind)) parser.error("Computed class names require a string, a number or a well-known symbol", key.start);
         parser.expect("]");
       }
       if (!["identifier", "string", "number"].includes(key.kind)) parser.error("Expected a class member name", key.start);
       const name = String(key.value);
-      const memberKey = { type: "Identifier", name, start: key.start, end: key.end };
+      const memberKey = { type: "Identifier", name, ...(key.symbol ? { symbol: true } : {}), start: key.start, end: key.end };
       const identity = `${isStatic}:${name}`;
       const previous = keys.get(identity);
       if (decorators.length && name.startsWith("#")) parser.error("Private class members cannot be decorated", memberStart);
@@ -214,7 +275,7 @@ export class StatementParser {
       const methodTypes = readTypeParameters(parser);
       if (parser.eat("(")) {
         if (name === "constructor" && !isStatic) {
-          if (async || kind !== "method" || methodTypes) parser.error("A constructor cannot be async, generic or an accessor", key.start);
+          if (async || generator || kind !== "method" || methodTypes) parser.error("A constructor cannot be async, generic or an accessor", key.start);
           if (decorators.length) parser.error("Class constructors cannot be decorated", memberStart);
           kind = "constructor";
         }
@@ -224,10 +285,10 @@ export class StatementParser {
         if (kind === "constructor" && returnType) parser.error("Constructors cannot declare a return type", returnType.start);
         scanner.pos = parser.peek().start;
         const body = this.isolated(() => this.block(depth + 1, new Set(params.flatMap(patternBindings).map(binding => binding.id.name))));
-        members.push({ type: "MethodDefinition", key: memberKey, static: isStatic, kind, async, params, returnType, typeParameters: methodTypes, ...(decorators.length ? { decorators } : {}), body, start: memberStart, end: body.end });
+        members.push({ type: "MethodDefinition", key: memberKey, static: isStatic, kind, async, ...(generator ? { generator: true } : {}), params, returnType, typeParameters: methodTypes, ...(decorators.length ? { decorators } : {}), body, start: memberStart, end: body.end });
         parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
       } else {
-        if (async || kind !== "method" || methodTypes || name === "constructor") parser.error("Invalid class field", key.start);
+        if (async || generator || kind !== "method" || methodTypes || name === "constructor") parser.error("Invalid class field", key.start);
         if (decorators.length && !isStatic) parser.error("Only static fields can be decorated", memberStart);
         const typeAnnotation = parser.annotation();
         const value = parser.eat("=") ? parser.expression() : null;
@@ -241,6 +302,106 @@ export class StatementParser {
     const end = parser.expect("}").end;
     scanner.pos = end;
     return { type: "ClassDeclaration", id, typeParameters, superClass, superTypeArguments, members, start, end };
+  }
+
+  importDeclaration(start, names) {
+    const scanner = this.scanner;
+    const specifiers = [];
+    const add = (imported, local, extra) => specifiers.push({ type: "ImportSpecifier", imported, local, ...extra, start: imported.start, end: local.end });
+    this.trivia();
+    const importStart = scanner.pos;
+    let typeOnly = scanner.read(IDENTIFIER) === "type";
+    if (typeOnly) {
+      this.trivia();
+      typeOnly = scanner.peek() === "{";
+    }
+    if (typeOnly) names = new Set();
+    else scanner.pos = importStart;
+    const bare = [`"`, "'"].includes(scanner.peek());
+    if (!bare) {
+      let more = true;
+      if (!"{*".includes(scanner.peek())) {
+        const local = this.name(names, start);
+        add({ type: "Identifier", name: "default", start: local.start, end: local.end }, local);
+        this.trivia();
+        more = scanner.eat(",");
+        this.trivia();
+      }
+      if (more && scanner.eat("*")) {
+        const imported = { type: "Identifier", name: "*", start: scanner.pos - 1, end: scanner.pos };
+        this.trivia();
+        if (scanner.read(IDENTIFIER) !== "as") scanner.error("NRS078", "Expected 'as' and a name after 'import *'", { start });
+        add(imported, this.name(names, start), { namespace: true });
+      } else if (more) {
+        scanner.expect("{", "NRS078", "Expected named imports in braces");
+        this.trivia();
+        while (scanner.peek() !== "}") {
+          const importedStart = scanner.pos;
+          const isDefault = scanner.read(IDENTIFIER) === "default";
+          scanner.pos = importedStart;
+          const imported = isDefault ? { type: "Identifier", name: scanner.read(IDENTIFIER), start: importedStart, end: scanner.pos } : this.name(new Set(), scanner.pos);
+          let local = imported;
+          this.trivia();
+          const afterName = scanner.pos;
+          if (scanner.read(IDENTIFIER) === "as") local = this.name(names, scanner.pos);
+          else {
+            scanner.pos = afterName;
+            if (isDefault) scanner.error("NRS078", "Name the default import: default as name", { start: importedStart });
+            if (names.has(local.name)) scanner.error("NRS070", `Duplicate declaration '${local.name}'`, { start: local.start });
+            names.add(local.name);
+          }
+          add(imported, local);
+          this.trivia();
+          if (!scanner.eat(",")) break;
+          this.trivia();
+        }
+        scanner.expect("}", "NRS078", "Expected '}' after named imports");
+      }
+      this.trivia();
+      if (scanner.read(IDENTIFIER) !== "from") scanner.error("NRS078", "Expected 'from' after the imported names", { start });
+    }
+    const { source, end } = this.moduleSource(start, "import");
+    return { type: "ImportDeclaration", ...(typeOnly ? { typeOnly } : {}), specifiers, source, start, end };
+  }
+
+  // `export default` a named function or class, or the value of an expression.
+  defaultExport(start, depth, names) {
+    const scanner = this.scanner;
+    const keyword = scanner.pos;
+    if (names.has("default")) scanner.error("NRS078", "A module has one default export", { start });
+    names.add("default");
+    scanner.read(IDENTIFIER);
+    this.trivia();
+    const named = /(?:async[ \t]+)?function[\s*]+[A-Za-z_$]|class\s+(?!extends\b)[A-Za-z_$]/y;
+    named.lastIndex = scanner.pos;
+    if (named.test(scanner.src)) return { ...this.statement(true, depth, names), exportDefault: true, start };
+    const init = this.initializer("default", start);
+    scanner.eat(";");
+    return { type: "VariableDeclaration", kind: "const", id: { type: "Identifier", name: "default", start: keyword, end: keyword + 7 }, init, exportDefault: true, start, end: scanner.pos };
+  }
+
+  // `using x = value` and `await using x = value`. Both words are ordinary names elsewhere.
+  using(kind, start, names) {
+    const scanner = this.scanner;
+    const pattern = kind === "using" ? /[ \t]+(?=[A-Za-z_$][\w$]*\s*[=:])/y : kind === "await" ? /[ \t]+using[ \t]+(?=[A-Za-z_$][\w$]*\s*[=:])/y : null;
+    if (!pattern || scanner.read(pattern) === null) return null;
+    const list = this.declarators("const", start, names).map(node => ({ ...node, using: kind === "await" ? "async" : "sync" }));
+    return list.length === 1 ? list[0] : list;
+  }
+
+  // The quoted path that ends an import or re-export.
+  moduleSource(start, after) {
+    const scanner = this.scanner;
+    this.trivia();
+    const parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
+    const token = parser.take();
+    if (token.kind !== "string") scanner.error("NRS078", "Expected a quoted module specifier", { start });
+    scanner.pos = token.end;
+    this.trivia();
+    const terminated = scanner.eat(";");
+    if (!terminated && !scanner.eof() && !/[\r\n]/.test(scanner.src.slice(token.end, scanner.pos))) scanner.error("NRS078", `Expected a semicolon or newline after ${after}`, { start: token.end });
+    if (!terminated) scanner.pos = token.end;
+    return { source: { type: "Literal", value: token.value, start: token.start, end: token.end }, end: scanner.pos };
   }
 
   statement(topLevel, depth, names) {
@@ -285,47 +446,33 @@ export class StatementParser {
       } else scanner.pos = afterAsync;
     }
     if (kind === "import") {
-      if (!topLevel) scanner.error("NRS078", "Imports are only valid at top level", { start });
+      const afterImport = scanner.pos;
       this.trivia();
-      const importStart = scanner.pos;
-      const typeOnly = scanner.read(IDENTIFIER) === "type";
-      if (!typeOnly) scanner.pos = importStart;
-      else { names = new Set(); this.trivia(); }
-      scanner.expect("{", "NRS078", "Expected named imports in braces");
-      const specifiers = [];
-      this.trivia();
-      while (scanner.peek() !== "}") {
-        const imported = this.name(new Set(), scanner.pos);
-        let local = imported;
-        this.trivia();
-        const afterName = scanner.pos;
-        if (scanner.read(IDENTIFIER) === "as") local = this.name(names, scanner.pos);
-        else {
-          scanner.pos = afterName;
-          if (names.has(local.name)) scanner.error("NRS070", `Duplicate declaration '${local.name}'`, { start: local.start });
-          names.add(local.name);
-        }
-        specifiers.push({ type: "ImportSpecifier", imported, local, start: imported.start, end: local.end });
-        this.trivia();
-        if (!scanner.eat(",")) break;
-        this.trivia();
+      if (scanner.peek() === "(") kind = null;
+      else {
+        scanner.pos = afterImport;
+        if (!topLevel) scanner.error("NRS078", "Imports are only valid at top level", { start });
+        return this.importDeclaration(start, names);
       }
-      scanner.expect("}", "NRS078", "Expected '}' after named imports");
-      this.trivia();
-      if (scanner.read(IDENTIFIER) !== "from") scanner.error("NRS078", "Expected 'from' after named imports", { start });
-      this.trivia();
-      const parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
-      const token = parser.take();
-      if (token.kind !== "string") scanner.error("NRS078", "Expected a quoted module specifier", { start });
-      scanner.pos = token.end;
-      this.trivia();
-      const terminated = scanner.eat(";");
-      if (!terminated && !scanner.eof() && !/[\r\n]/.test(scanner.src.slice(token.end, scanner.pos))) scanner.error("NRS078", "Expected a semicolon or newline after import", { start: token.end });
-      return { type: "ImportDeclaration", ...(typeOnly ? { typeOnly } : {}), specifiers, source: { type: "Literal", value: token.value, start: token.start, end: token.end }, start, end: terminated ? scanner.pos : token.end };
     }
     if (kind === "export") {
       if (!topLevel) scanner.error("NRS078", "Exports are only valid at top level", { start });
       this.trivia();
+      if (scanner.eat("*")) {
+        const star = scanner.pos - 1;
+        this.trivia();
+        const afterStar = scanner.pos;
+        const specifiers = [];
+        const named = scanner.read(IDENTIFIER) === "as";
+        if (named) {
+          const local = this.name(names, start);
+          specifiers.push({ type: "ExportSpecifier", imported: { type: "Identifier", name: "*", start: star, end: star + 1 }, local, namespace: true, start: star, end: local.end });
+          this.trivia();
+        } else scanner.pos = afterStar;
+        if (scanner.read(IDENTIFIER) !== "from") scanner.error("NRS078", "Re-exports must name a module with 'from'", { start });
+        const { source, end } = this.moduleSource(start, "re-export");
+        return { type: "ExportNamedDeclaration", specifiers, ...(named ? {} : { all: true }), source, exported: true, start, end };
+      }
       if (scanner.peek() === "{") {
         scanner.expect("{", "NRS078", "Expected named re-exports in braces");
         const specifiers = [];
@@ -333,7 +480,8 @@ export class StatementParser {
         while (scanner.peek() !== "}") {
           const importedStart = scanner.pos;
           const importedName = scanner.read(IDENTIFIER);
-          if (!importedName || RESERVED_WORDS.has(importedName)) scanner.error("NRS070", "Expected a non-reserved NiralScript identifier", { start: importedStart });
+          const isDefault = importedName === "default";
+          if (!importedName || RESERVED_WORDS.has(importedName) && !isDefault) scanner.error("NRS070", "Expected a non-reserved NiralScript identifier", { start: importedStart });
           const imported = { type: "Identifier", name: importedName, start: importedStart, end: scanner.pos };
           let local = imported;
           this.trivia();
@@ -341,6 +489,7 @@ export class StatementParser {
           if (scanner.read(IDENTIFIER) === "as") local = this.name(names, scanner.pos);
           else {
             scanner.pos = afterName;
+            if (isDefault) scanner.error("NRS078", "Name the default re-export: default as name", { start: importedStart });
             if (names.has(imported.name)) scanner.error("NRS070", `Duplicate declaration '${imported.name}'`, { start: imported.start });
             names.add(imported.name);
           }
@@ -352,21 +501,16 @@ export class StatementParser {
         scanner.expect("}", "NRS078", "Expected '}' after named re-exports");
         this.trivia();
         if (scanner.read(IDENTIFIER) !== "from") scanner.error("NRS078", "Re-exports must name a module with 'from'", { start });
-        this.trivia();
-        const moduleParser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
-        const token = moduleParser.take();
-        if (token.kind !== "string") scanner.error("NRS078", "Expected a quoted module specifier", { start });
-        scanner.pos = token.end;
-        this.trivia();
-        const terminated = scanner.eat(";");
-        if (!terminated && !scanner.eof() && !/[\r\n]/.test(scanner.src.slice(token.end, scanner.pos))) scanner.error("NRS078", "Expected a semicolon or newline after re-export", { start: token.end });
-        return { type: "ExportNamedDeclaration", specifiers, source: { type: "Literal", value: token.value, start: token.start, end: token.end }, exported: true, start, end: terminated ? scanner.pos : token.end };
+        const { source, end } = this.moduleSource(start, "re-export");
+        return { type: "ExportNamedDeclaration", specifiers, source, exported: true, start, end };
       }
       const declarationStart = scanner.pos;
       const declarationKind = scanner.read(IDENTIFIER);
-      if (!["const", "function", "async", "type", "interface", "class", "enum"].includes(declarationKind)) scanner.error("NRS078", "Only constants, functions, classes, enums and types can be exported", { start });
+      if (!["const", "function", "async", "type", "interface", "class", "enum", "default"].includes(declarationKind)) scanner.error("NRS078", "Only constants, functions, classes, enums and types can be exported", { start });
       scanner.pos = declarationStart;
+      if (declarationKind === "default") return this.defaultExport(start, depth, names);
       const declaration = this.statement(topLevel, depth, names);
+      if (Array.isArray(declaration)) return declaration.map((node, index) => ({ ...node, exported: true, ...(index ? {} : { start }) }));
       if (!["VariableDeclaration", "FunctionDeclaration", "TypeAliasDeclaration", "InterfaceDeclaration", "ClassDeclaration", "EnumDeclaration"].includes(declaration.type)) scanner.error("NRS078", "Only constants, functions, classes, enums and types can be exported", { start });
       return { ...declaration, exported: true, start };
     }
@@ -498,24 +642,37 @@ export class StatementParser {
       if (!topLevel && (kind === "state" || kind === "derive")) {
         scanner.error("NRS072", "Reactive declarations must be at component top level", { start });
       }
-      const id = kind === "const" || kind === "let" ? this.pattern(names) : this.name(names, start);
+      if (kind === "const" || kind === "let") {
+        const list = this.declarators(kind, start, names);
+        return list.length === 1 ? list[0] : list;
+      }
+      const id = this.name(names, start);
       const typeAnnotation = this.annotation();
       if (typeAnnotation) id.typeAnnotation = typeAnnotation;
       this.trivia();
       scanner.expect("=", "NRS070", `Expected '=' after binding`);
       if (scanner.peek() === "=" || scanner.peek() === ">") scanner.error("NRS070", `Expected an initializer after '=' for '${id.name}'`);
       const init = this.initializer(id.name, start);
+      scanner.eat(";");
       return {
-        type: kind === "state" ? "StateDeclaration" : kind === "derive" ? "DerivedDeclaration" : "VariableDeclaration",
-        ...(kind === "let" || kind === "const" ? { kind } : {}),
+        type: kind === "state" ? "StateDeclaration" : "DerivedDeclaration",
         id, init, start, end: scanner.pos,
       };
     }
     if (kind === "function") {
+      this.trivia();
+      const generator = scanner.eat("*");
       const id = this.name(names, start);
-      return this.functionRest(start, depth, id, async, "FunctionDeclaration");
+      return this.functionRest(start, depth, id, async, "FunctionDeclaration", generator);
+    }
+    const using = !async && this.using(kind, start, names);
+    if (using) {
+      if (topLevel) scanner.error("NRS072", "using needs a function or block, whose end is when it disposes", { start });
+      return using;
     }
     if (kind === "for") {
+      this.trivia();
+      const awaited = scanner.peek() !== "(" && scanner.read(IDENTIFIER) === "await";
       this.trivia();
       scanner.expect("(", "NRS072", "Expected '(' after for");
       this.trivia();
@@ -533,29 +690,40 @@ export class StatementParser {
           const iteration = parser.take().value;
           if (iteration === "in" && id.type !== "Identifier") scanner.error("NRS072", "For-in keys require an identifier binding", { start: id.start });
           if (iteration === "in" && typeAnnotation) scanner.error("NRS072", "For-in keys are always strings", { start: typeAnnotation.start });
+          if (iteration === "in" && awaited) scanner.error("NRS072", "for await loops use 'of'", { start });
           const right = parser.expression();
           parser.expect(")");
           scanner.pos = parser.scanner.pos;
           this.loopDepth++;
-          const body = this.block(depth);
+          const body = this.branch(depth);
           this.loopDepth--;
-          return { type: iteration === "in" ? "ForInStatement" : "ForOfStatement", kind: declarationKind, id, right, body, start, end: body.end };
+          return { type: iteration === "in" ? "ForInStatement" : "ForOfStatement", kind: declarationKind, ...(awaited ? { await: true } : {}), id, right, body, start, end: body.end };
         }
         parser.expect("=");
         const value = parser.expression();
         init = { type: "VariableDeclaration", kind: declarationKind, id, init: value, start: headerStart, end: value.end };
+        const list = [init];
+        const names = new Set(patternBindings(id).map(binding => binding.id.name));
+        while (parser.eat(",")) {
+          const next = parser.binding(names, false, true);
+          parser.expect("=");
+          const right = parser.expression();
+          list.push({ type: "VariableDeclaration", kind: declarationKind, id: next, init: right, start: next.start, end: right.end });
+        }
+        if (list.length > 1) init = { type: "StatementList", body: list, start: headerStart, end: list.at(-1).end };
       } else {
         parser = new ExpressionParser(scanner.src, scanner.filename, headerStart, scanner.src.length);
-        if (parser.peek().kind !== ";") init = this.simpleStatement(parser);
+        if (parser.peek().kind !== ";") init = this.simpleStatements(parser);
       }
+      if (awaited) scanner.error("NRS072", "for await loops use 'of'", { start });
       parser.expect(";");
       const test = parser.peek().kind === ";" ? null : parser.expression();
       parser.expect(";");
-      const update = parser.peek().kind === ")" ? null : this.simpleStatement(parser);
+      const update = parser.peek().kind === ")" ? null : this.simpleStatements(parser);
       parser.expect(")");
       scanner.pos = parser.scanner.pos;
       this.loopDepth++;
-      const body = this.block(depth);
+      const body = this.branch(depth);
       this.loopDepth--;
       return { type: "ForStatement", init, test, update, body, start, end: body.end };
     }
@@ -567,14 +735,14 @@ export class StatementParser {
       parser.expect(")");
       scanner.pos = parser.scanner.pos;
       this.loopDepth++;
-      const body = this.block(depth);
+      const body = this.branch(depth);
       this.loopDepth--;
       return { type: "WhileStatement", test, body, start, end: body.end };
     }
     if (kind === "do") {
       this.trivia();
       this.loopDepth++;
-      const body = this.block(depth);
+      const body = this.branch(depth);
       this.loopDepth--;
       this.trivia();
       if (scanner.read(IDENTIFIER) !== "while") scanner.error("NRS072", "Expected 'while' after do block", { start });
@@ -613,7 +781,7 @@ export class StatementParser {
       const test = parser.expression();
       parser.expect(")");
       scanner.pos = parser.scanner.pos;
-      const consequent = this.block(depth);
+      const consequent = this.branch(depth);
       this.trivia();
       let alternate = null;
       const afterConsequent = scanner.pos;
@@ -622,7 +790,7 @@ export class StatementParser {
         const branchStart = scanner.pos;
         const branch = scanner.read(IDENTIFIER);
         scanner.pos = branchStart;
-        alternate = branch === "if" ? this.statement(false, depth, new Set()) : this.block(depth);
+        alternate = branch === "if" ? this.statement(false, depth, new Set()) : this.branch(depth);
       } else scanner.pos = afterConsequent;
       return { type: "IfStatement", test, consequent, alternate, start, end: alternate?.end ?? consequent.end };
     }
@@ -704,8 +872,10 @@ export class StatementParser {
           scanner.pos = probe;
           if (next === "case" || next === "default") break;
           if (scanner.eof()) scanner.error("NRS072", "Switch is never closed", { start });
-          body.push(this.statement(false, depth, names));
+          if (!scanner.eat(";")) body.push(...[this.statement(false, depth, names)].flat());
         }
+        const disposed = body.find(node => node.using);
+        if (disposed) scanner.error("NRS072", "using in a case needs a braced block, whose end is when it disposes", { start: disposed.start });
         cases.push({ type: "SwitchCase", test, body, start: caseStart, end: scanner.pos });
       }
       this.switchDepth--;
@@ -729,14 +899,34 @@ export class StatementParser {
       scanner.eat(";");
       return { type: "ReturnStatement", argument, start, end: scanner.pos };
     }
-    scanner.pos = start;
-    if (scanner.peek() === "{") return this.block(depth);
+    const isDelete = kind === "delete";
+    if (!isDelete) scanner.pos = start;
+    if (scanner.peek() === "{" && !isDelete) return this.block(depth);
+    const expressionStart = scanner.pos;
     readExpressionStatement(scanner, true);
-    const parser = new ExpressionParser(scanner.src, scanner.filename, start, scanner.pos);
-    const statement = this.simpleStatement(parser);
+    const parser = new ExpressionParser(scanner.src, scanner.filename, expressionStart, scanner.pos);
+    const statement = isDelete ? this.deletion(parser, start) : this.simpleStatement(parser);
     parser.expect("eof");
     scanner.eat(";");
     return { ...statement, start, end: scanner.pos };
+  }
+
+  // Removing a property writes to the object as much as assigning undefined does,
+  // so that is what it is to every check; only the emitted code differs.
+  deletion(parser, start) {
+    let target = parser.unary();
+    while (target.type === "ParenthesizedExpression") target = target.expression;
+    if (target.type !== "MemberExpression") this.scanner.error("NRS072", "delete removes a property, such as delete item.name", { start });
+    if (target.property.name?.startsWith("#")) this.scanner.error("NRS072", "Private members cannot be deleted", { start });
+    const undefinedValue = { type: "Literal", value: undefined, start: target.start, end: target.end };
+    return { type: "AssignmentStatement", left: parser.assignmentTarget(target), operator: "delete", right: undefinedValue, start, end: target.end };
+  }
+
+  // The comma-separated statements a for header may hold.
+  simpleStatements(parser) {
+    const list = [this.simpleStatement(parser)];
+    while (parser.eat(",")) list.push(this.simpleStatement(parser));
+    return list.length === 1 ? list[0] : { type: "StatementList", body: list, start: list[0].start, end: list.at(-1).end };
   }
 
   simpleStatement(parser) {
@@ -746,9 +936,10 @@ export class StatementParser {
     if (destructured) return destructured;
     const prefix = ["++", "--"].includes(parser.peek().kind) ? parser.take() : null;
     const expression = parser.expression();
+    if (!prefix && expression.type === "UpdateExpression") return expression.statement;
     const operator = prefix ?? parser.peek();
     let statement;
-    if (["=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "++", "--"].includes(operator.kind)) {
+    if (["=", "+=", "-=", "*=", "/=", "%=", "**=", "<<=", ">>=", ">>>=", "&=", "|=", "^=", "&&=", "||=", "??=", "++", "--"].includes(operator.kind)) {
       if (!prefix) parser.take();
       if (!["Identifier", "MemberExpression"].includes(expression.type)) scanner.error("NRS072", "Invalid assignment target", { start });
       for (let target = expression; target && ["MemberExpression", "CallExpression"].includes(target.type); target = target.object ?? target.callee) if (target.optional) scanner.error("NRS072", "Optional chains cannot be assignment targets", { start });
@@ -756,7 +947,7 @@ export class StatementParser {
       const right = update ? { type: "Literal", value: 1, start: operator.start, end: operator.end } : parser.expression();
       statement = { type: "AssignmentStatement", left: expression, operator: update ? operator.kind === "++" ? "+=" : "-=" : operator.kind, ...(update ? { update: true } : {}), right };
     } else {
-      if (!["CallExpression", "NewExpression", "AwaitExpression"].includes(expression.type)) scanner.error("NRS072", "Only calls, construction, await and assignments are expression statements", { start });
+      if (!["CallExpression", "NewExpression", "AwaitExpression", "YieldExpression", "ImportExpression"].includes(expression.type)) scanner.error("NRS072", "Only calls, construction, await, yield and assignments are expression statements", { start });
       statement = { type: "ExpressionStatement", expression };
     }
     return { ...statement, start, end: Math.max(expression.end, statement.right?.end ?? expression.end) };
@@ -766,16 +957,16 @@ export class StatementParser {
     return /^(?:\s|\/\*[\s\S]*?\*\/|\/\/[^\n]*)*$/.test(raw);
   }
 
-  initializer(name, start) {
+  // Reads a value up to the end of its line or, in a list, to the comma after it.
+  initializer(name, start, list = false) {
     const scanner = this.scanner;
     const expressionStart = scanner.pos;
-    const expression = readExpressionStatement(scanner, true);
-    if (this.empty(expression)) scanner.error("NRS070", `Expected an initializer for '${name}'`, { start });
-    const expressionEnd = scanner.pos;
-    scanner.eat(";");
-    return {
-      ...parseExpression(scanner.src, scanner.filename, expressionStart, expressionEnd),
-      raw: expression, start: expressionStart, end: expressionEnd,
-    };
+    const text = readExpressionStatement(scanner, true);
+    if (this.empty(text)) scanner.error("NRS070", `Expected an initializer for '${name}'`, { start });
+    const parser = new ExpressionParser(scanner.src, scanner.filename, expressionStart, scanner.pos);
+    const expression = parser.expression();
+    if (list && parser.peek().kind === ",") scanner.pos = parser.peek().start;
+    else parser.expect("eof");
+    return { ...expression, raw: scanner.src.slice(expressionStart, scanner.pos), start: expressionStart, end: scanner.pos };
   }
 }

@@ -12,6 +12,7 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { compileClient } from "../compiler/codegen.js";
 import { isServableFile } from "./security.js";
+import { rewriteDynamicImports, rewriteImports, staticImports } from "./endpoint-modules.js";
 import { componentCss } from "../compiler/style.js";
 import { createDocument, serializeChildren } from "./dom-shim.js";
 import * as ssrHelpers from "../runtime/ssr.js";
@@ -58,6 +59,10 @@ const moduleCache = new Map(); // absPath → { mtimeMs, mod, ast, url, deps }
 export async function loadComponent(absPath, _stack = [], root) {
   const abs = resolve(absPath);
   const cacheKey = `${root ?? ""}\0${abs}`;
+  const script = /\.(js|mjs)$/.test(abs);
+  const fileUrl = () => `${pathToFileURL(abs).href}?v=${statSync(abs).mtimeMs}`;
+  // Plain modules may import each other in a circle; components may not.
+  if (script && _stack.includes(abs)) return { url: fileUrl(), mtimeMs: statSync(abs).mtimeMs, deps: [], sources: [] };
   if (_stack.includes(abs)) {
     throw new Error(`circular component import: ${[..._stack, abs].join(" → ")}`);
   }
@@ -80,20 +85,31 @@ export async function loadComponent(absPath, _stack = [], root) {
     const { stripTypes } = await import("../compiler/typescript.js");
     code = stripTypes(source);
     ast = null;
+  } else if (script) {
+    code = source;
+    ast = null;
   } else {
     ({ code, ast } = compileClient(source, { filename: abs, root, runtime: RUNTIME_FILE_URL, onSource: input => sources.push(input) }));
   }
 
   const deps = [];
-  for (const m of [...code.matchAll(/from\s+("(\.\.?\/[^"]+\.(?:niral|jsx|tsx|ts))")/g)]) {
-    const childAbs = resolve(dirname(abs), m[2]);
+  code = rewriteDynamicImports(code, specifier => {
+    const target = resolve(dirname(abs), specifier);
+    return /\.(js|mjs|ts)$/.test(target) && existsSync(target) ? pathToFileURL(target).href : null;
+  });
+  const urls = new Map();
+  for (const { specifier, importable } of staticImports(code)) {
+    if (!importable || urls.has(specifier)) continue;
+    const childAbs = resolve(dirname(abs), specifier);
     const childEntry = await loadComponent(childAbs, [..._stack, abs], root);
-    code = code.replace(m[1], JSON.stringify(childEntry.url));
+    urls.set(specifier, childEntry.url);
     deps.push({ abs: childAbs, mtimeMs: childEntry.mtimeMs }, ...childEntry.deps);
     sources.push(...childEntry.sources);
   }
 
-  const url = `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
+  // A data: module cannot find npm packages, so a script that uses one loads from its file.
+  const packages = script && staticImports(code).some(({ specifier }) => !/^(\.|node:)/.test(specifier));
+  const url = packages ? fileUrl() : `data:text/javascript;base64,${Buffer.from(rewriteImports(code, ({ specifier }) => urls.get(specifier))).toString("base64")}`;
   const mod = await import(url);
   const entry = { mtimeMs, mod, ast, url, deps, sources };
   moduleCache.set(cacheKey, entry);

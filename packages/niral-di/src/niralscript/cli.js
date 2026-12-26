@@ -62,19 +62,29 @@ function checkFiles(options) {
     return diagnostics;
   }
   const sources = new Map();
-  function load(filename, location = { source: "", filename, start: 0, end: 0 }) {
+  // Finds an existing regular file inside the root, reached without symlinks.
+  function locate(filename, location, what) {
     const fail = message => { throw new NiralScriptError("NRS077", message, location); };
     const local = relative(root, filename);
-    if (!local || local === ".." || local.startsWith(`..${sep}`) || isAbsolute(local)) fail("NiralScript sources must stay inside the root directory");
-    if (!filename.endsWith(".nrs")) fail("NiralScript sources require the .nrs extension");
+    if (!local || local === ".." || local.startsWith(`..${sep}`) || isAbsolute(local)) fail(`${what} must stay inside the root directory`);
     try {
       let current = root;
       for (const segment of local.split(sep)) {
         current = join(current, segment);
-        if (lstatSync(current).isSymbolicLink()) fail("NiralScript source paths cannot contain symlinks");
+        if (lstatSync(current).isSymbolicLink()) fail(`${what} cannot be reached through symlinks`);
       }
-      if (!lstatSync(filename).isFile()) fail("NiralScript sources must be regular files");
-      const canonical = realpathSync(filename);
+      if (!lstatSync(filename).isFile()) fail(`${what} must be regular files`);
+      return realpathSync(filename);
+    } catch (error) {
+      if (error instanceof NiralScriptError) throw error;
+      fail(`Cannot read ${relative(root, filename)} (${error.code ?? "I/O error"})`);
+    }
+  }
+  function load(filename, location = { source: "", filename, start: 0, end: 0 }) {
+    const fail = message => { throw new NiralScriptError("NRS077", message, location); };
+    if (!filename.endsWith(".nrs")) fail("NiralScript sources require the .nrs extension");
+    const canonical = locate(filename, location, "NiralScript sources");
+    try {
       if (!sources.has(canonical)) sources.set(canonical, { filename: canonical, source: readFileSync(canonical, "utf8") });
       return sources.get(canonical);
     } catch (error) {
@@ -88,10 +98,19 @@ function checkFiles(options) {
     }
     return load(resolve(dirname(importer), specifier), location);
   };
+  // Packages are left for Node or a bundler to find. A relative file must exist,
+  // and its path is rewritten to start from where the output goes.
+  const resolveExternal = (specifier, importer, location) => {
+    if (!/^\.\.?\//.test(specifier)) return specifier;
+    const target = locate(resolve(dirname(importer), specifier), location, "Imported files");
+    if (!options.out) return specifier;
+    const path = relative(dirname(resolve(root, options.out)), target).split(sep).join("/");
+    return path.startsWith(".") ? path : `./${path}`;
+  };
   for (const file of options.files) {
     try {
       const input = load(resolve(root, file));
-      const policy = { resolveModule, globals: options.globals, strictTypes: options.strictTypes };
+      const policy = { resolveModule, resolveExternal, globals: options.globals, strictTypes: options.strictTypes };
       if (options.command === "check") checkNiralScript(input.source, input.filename, policy);
       else {
         const output = resolve(root, options.out);

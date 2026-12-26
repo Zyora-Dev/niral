@@ -115,19 +115,24 @@ can still destabilize a browser. Chromium is the currently verified browser.
   syntax-only; identifier references are resolved by the separate analyzer.
   Strings support ordinary JavaScript escapes, hexadecimal and Unicode escapes;
   legacy numeric escapes are rejected.
-- Arrays without holes; plain objects with identifier/string/number keys,
-  explicit values or identifier shorthand. Array/object spreads and trailing
-  commas are accepted, as is call-argument spread.
+- Arrays without holes; objects with identifier, string, number or computed `[key]`
+  keys, explicit values, identifier shorthand, methods (plain, `async`, generator)
+  and `get`/`set` accessors, inside which `this` is the object. Array/object spreads
+  and trailing commas are accepted, as is call-argument spread.
+- Regular expression literals, checked when compiled: `/^\S+@\S+$/i`.
+- `count++`, `--count` and the like where their value is used. Other assignments are
+  statements only.
+- `key in object`, tagged templates, `yield` inside generators, and `import("./file.js")`.
 - Concise and braced arrows with lexical parameters: `value => value * 2` or
   `(left, right) => { return left + right }`. Unary/binary arrow operands and
   immediately invoked block arrows require parentheses.
-- Member/index access, positional calls, `new Constructor(args)`, parentheses, and untagged template
+- Member/index access, positional calls, `new Constructor(args)`, parentheses, and template
   strings with recursively parsed interpolations.
 - Optional member/index/call access uses `?.name`, `?.[key]` and `?.(args)`.
   Native short-circuiting skips keys/arguments and preserves method receivers;
   parentheses end a continuous chain. Optional chains cannot be assignment targets.
 - Precedence, tightest first: member/index/call, unary `! ~ + - await typeof`,
-  exponent `**`, `* / %`, `+ -`, shifts `<< >> >>>`, `< <= > >= instanceof`,
+  exponent `**`, `* / %`, `+ -`, shifts `<< >> >>>`, `< <= > >= instanceof in`,
   `=== !==`, bitwise `&`, `^`, `|`, `&&`, `||`/`??`, then conditional `?:`.
   Binary operators associate left except `**`, which associates right alongside
   unary operators and conditional alternatives. A `>>`/`>>>` token is split when
@@ -135,8 +140,8 @@ can still destabilize a browser. Chromium is the currently verified browser.
   parentheses. `typeof` does not bypass name resolution: undeclared names remain
   errors.
 - Unsupported syntax fails with source-spanned NRS071 (mapped to NIRAL071 in
-  components). Loose equality (`== !=`), regex literals and legacy leading-zero
-  numbers are not accepted.
+  components). Loose equality (`== !=`) and legacy leading-zero numbers are
+  not accepted.
 
 ### Compiler-Generated Runtime Contracts
 
@@ -317,7 +322,8 @@ const isBox: boolean = counter instanceof Box
   `accessor` keyword and `addInitializer`. A decorated class is typed as its
   undecorated form, so a replacing decorator is not type-checked, and the class
   cannot be referenced from its own static initializers.
-- Arbitrary computed names, complex base expressions, abstract
+- Methods may be generators, and a member may be keyed by a well-known symbol:
+  `*[Symbol.iterator]() { ... }`, `[Symbol.dispose]() { ... }`. Other computed names, complex base expressions, abstract
   classes, `implements`, and TypeScript visibility/readonly/parameter-property
   modifiers are not supported. Use `#name` for native private members. This is
   not full JS/TS class parity. `new.target` is available inside any function and
@@ -325,7 +331,10 @@ const isBox: boolean = counter instanceof Box
 
 ### Implemented Statements and Scopes
 
-- `let`/`const` require one binding and initializer per declaration. Bindings may
+- `let`/`const` declare one or more bindings: `const a = 1, b = a + 1`. A `let` name may
+  omit its value. With a type that rules out `undefined`, reading it before every path
+  has assigned it is rejected with NRS074; without a type it takes the types assigned
+  to it. Bindings may
   be identifiers or nested static object/array patterns, including renamed object
   properties, nested defaults, array holes and final identifier rest bindings.
   Initializers and defaults evaluate left-to-right; computed pattern keys remain
@@ -336,19 +345,28 @@ const isBox: boolean = counter instanceof Box
   Nested functions, recursion and block shadowing are supported; parameters are
   mutable. Default parameters and a final identifier rest parameter are supported.
   Duplicate parameters and same-scope declarations are rejected.
-- `if (expression) { ... }`, optional braced `else` or `else if`, ordinary blocks,
+- `if (expression) { ... }`, optional `else` or `else if`, ordinary blocks,
   call/construction statements, and function-only `return` with an optional expression.
 - `for (const item of items) { ... }` and `let` variants accept the same patterns.
-  Loop bindings are local to each iteration; the body must be braced.
+  Loop bindings are local to each iteration. The body of a loop, `if` or `else` is a
+  braced block or one statement that is not a declaration.
   Conventional `for (let index = 0; index < limit; index++) { ... }`,
   `while (condition) { ... }` and `do { ... } while (condition)` support `break`
   and `continue`, preserving finally completion and per-iteration let closure
-  capture. The `do...while` body is braced and always runs at least once before the
+  capture. The `do...while` body always runs at least once before the
   test; a trailing semicolon after the `while (...)` clause is optional. For headers
-  allow omitted parts, one initialized declaration or a simple statement; comma
-  lists are not supported. A `label:` prefix may precede any loop, and `break label`
+  allow omitted parts, and comma lists of declarations or simple statements:
+  `for (let i = 0, j = n; i < j; i++, j--)`. A `label:` prefix may precede any loop, and `break label`
   or `continue label` target that loop; labels are function-scoped, must be unique,
-  and may only prefix loops. Async iteration remains unsupported.
+  and may only prefix loops. `for await (const item of source)` works inside async
+  functions.
+- `function* name() { ... }` makes a generator, and `async function*` an async one.
+  Annotate them with what they yield: `Iterable<T>`, `Generator<T>`, `AsyncIterable<T>`.
+- `using item = open()` disposes `item` through `[Symbol.dispose]()` when its block
+  ends, however it ends; `await using` waits for `[Symbol.asyncDispose]()`. They compile
+  to try/finally, so no engine support is needed. They belong in a function or block.
+- `delete item.name` removes a property and counts as a write to the object. A typed
+  property must be optional.
 - `switch (value) { case test: ... default: ... }` compares with `===` and falls
   through as in JavaScript: a case runs on into the next unless it ends in `break`,
   `return`, `throw` or `continue`. Case bodies need no braces. Each case is its own
@@ -362,14 +380,14 @@ const isBox: boolean = counter instanceof Box
   be a plain identifier and is always typed `string`, so destructured ids and
   explicit annotations are rejected with NRS072. `break`/`continue` behave as in
   the other loops.
-- Assignment statements accept identifier/member targets and `= += -= *= /= %=`.
+- Assignment statements accept identifier/member targets and `= += -= *= /= %= &&= ||= ??=`.
   Prefix/postfix `++` and `--` work as statements or for-header statements,
   including reactive state writes. Destructuring assignments to existing bindings
   are supported with array, object, renamed, nested and rest targets, including
   member targets; object patterns must be parenthesised — `({ x } = point)` — just
   as in JavaScript. Each leaf is checked against its projected type, and reactive
-  `state` cannot be a direct destructuring target. Assignment/update expressions
-  used as values remain unsupported.
+  `state` cannot be a direct destructuring target. Assignments
+  used as values remain unsupported; `count++` is allowed.
 - `function` expressions are supported, named or anonymous, with `async`, type
   parameters, parameter and return annotations. A name is scoped to the expression
   itself so it can recurse, and it never leaks to the surrounding scope. `this` is
@@ -693,8 +711,27 @@ intermediate modules (`a.nrs` re-exports from `b.nrs` which re-exports from
 Library top levels permit imports, re-exports, constants, functions, classes, enums and type aliases. A plain import of an enum brings both its value and its type. Local names stay
 private unless the declaration is exported; aliases do not expose other module
 bindings. Imports are readonly bindings (constant objects are not deeply frozen).
-Default/namespace imports, bare side-effect imports, cyclic graphs and
-exported mutable/reactive declarations are rejected with NRS078/NIRAL078.
+Cyclic graphs and exported mutable/reactive declarations are rejected with
+NRS078/NIRAL078.
+
+`export default` gives a module one unnamed export, imported as `import name from`.
+`import * as name` collects every named export, types included (`name.Type`), and
+`export *` passes them all on; a module's own names win.
+
+Imports of anything but `.nrs` stay imports in the output:
+
+```text
+import { format } from "date-fns"
+import { clamp } from "./math.js"
+```
+
+Relative paths need their extension. These values are typed `any`, and calling them in
+`derive` is rejected because they are not provably pure. Their types cannot be imported.
+`nrs compile` rewrites relative paths to suit where the output goes. Vite and Next.js
+bundle npm packages as usual. Niral components can import `.js`, `.mjs`, `.ts` and
+`.niral` files, but not npm packages, which a browser cannot load without a bundler.
+`linkNiralScript` and the check/compile options take `resolveExternal(specifier,
+importer, location)` to check or rewrite these paths.
 
 Dependencies initialize before their importer and are deduplicated within that
 component graph. All library initialization runs per component execution, including

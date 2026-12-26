@@ -5,6 +5,57 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { isBuiltin } from "node:module";
 
+/** Files a component or module may import by relative path, compiled or as they are. */
+const IMPORTABLE = /^\.\.?\/.*\.(?:niral|jsx|tsx|ts|js|mjs)$/;
+
+/**
+ * The quoted paths of a module's static imports and re-exports, with where they
+ * sit in the source. Text inside strings, templates and comments is skipped, so
+ * a code sample that contains an import is not taken for one. In a compiled
+ * component only the part before its first function holds imports.
+ */
+export function staticImports(code) {
+  const header = code.startsWith("// compiled by niral") ? code.slice(0, code.indexOf("\nfunction __build(")) : code;
+  const found = [];
+  let previous = "";
+  let before = "";
+  for (const match of header.matchAll(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`|[A-Za-z_$][\w$]*|[^\s]/g)) {
+    const [token] = match;
+    if (token.startsWith("//") || token.startsWith("/*")) continue;
+    if (/^["']/.test(token) && (previous === "from" || previous === "import") && before !== ".") {
+      const specifier = token.slice(1, -1);
+      found.push({ specifier, start: match.index, end: match.index + token.length, importable: IMPORTABLE.test(specifier) });
+    }
+    before = previous;
+    previous = token;
+  }
+  return found;
+}
+
+/** The same code with chosen import paths replaced. `replace` returns a path, or null to keep one. */
+export function rewriteImports(code, replace) {
+  let output = "";
+  let cursor = 0;
+  for (const found of staticImports(code)) {
+    const path = replace(found);
+    if (path == null) continue;
+    output += code.slice(cursor, found.start) + JSON.stringify(path);
+    cursor = found.end;
+  }
+  return output + code.slice(cursor);
+}
+
+/**
+ * The same for `import("./file.js")` calls. These sit anywhere in the code, and
+ * text may look like one, so `replace` should keep a path that names no file.
+ */
+export function rewriteDynamicImports(code, replace) {
+  return code.replace(/\bimport\(\s*(["'])(\.\.?\/[^"'\\\n]+\.(?:niral|jsx|tsx|ts|js|mjs))\1\s*\)/g, (call, _quote, specifier) => {
+    const path = replace(specifier);
+    return path == null ? call : `import(${JSON.stringify(path)})`;
+  });
+}
+
 export function moduleSpecifiers(source, { strict = false } = {}) {
   const tokens = [...source.matchAll(/\/\/[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|[A-Za-z_$][\w$]*|[^\s]/g)]
     .map((match) => match[0]).filter((token) => !token.startsWith("//") && !token.startsWith("/*"));

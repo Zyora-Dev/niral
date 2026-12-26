@@ -11,6 +11,13 @@ export function inspectNiralScript(text, filename, { root = dirname(resolve(file
   return checkNiralScript(text, filename, {
     globals,
     strictTypes,
+    resolveExternal(specifier, importer, location) {
+      const target = /^\.\.?\//.test(specifier) ? resolve(dirname(importer), specifier) : null;
+      if (target && (!isServableFile(root, target) || isPrivatePath(relative(root, target)))) {
+        throw new NiralScriptError("NRS077", "Imports must be existing non-private files inside the project, without symlinks", location);
+      }
+      return specifier;
+    },
     resolveModule(specifier, importer, location) {
       const fail = message => { throw new NiralScriptError("NRS077", message, location); };
       if (!/^\.\.?\//.test(specifier) || !specifier.endsWith(".nrs") || /[\\?#%:\x00-\x1f\x7f]/.test(specifier)) {
@@ -57,7 +64,7 @@ const KEYWORDS = {
   derive: "A cached, read-only derived value. Evaluation must be pure.",
   input: "A read-only value supplied by the host through createInstance/updateInputs.",
   const: "A binding that cannot be reassigned.",
-  let: "A mutable local binding.",
+  let: "A mutable local binding. It may start without a value; a typed one must be assigned before it is read.",
   function: "A named function; parameters and return values can have type annotations.",
   class: "A native class with typed fields, constructors, methods and inheritance.",
   constructor: "Initialize a new instance; derived constructors call super() before this.",
@@ -69,15 +76,19 @@ const KEYWORDS = {
   static: "Declare a class-level field, method or initialization block.",
   async: "An asynchronous function returning a promise.",
   await: "Wait for a promise inside an async function, or at the top level of a module, where it makes createInstance asynchronous.",
-  import: "Import named exports from an explicit relative .nrs path.",
+  import: "Import from a .nrs or JavaScript file by relative path, or from an npm package. import(\"...\") loads JavaScript on demand.",
+  yield: "Hand a value to whoever loops over this generator; yield* hands over each value of another.",
+  using: "A constant disposed through its [Symbol.dispose]() when the block ends. await using waits for [Symbol.asyncDispose]().",
+  delete: "Remove an optional property from an object.",
+  in: "Test whether an object has a property.",
   export: "Export a constant, function, class, enum or type alias.",
   type: "A compile-time type alias, optionally generic; import it with import type.",
   contract: "contract<Type>(value) validates and copies data without coercion. Returns Type or throws NRS081 with path and expected fields. Ordinary annotations remain erased.",
   return: "Return a value from the current function.",
-  if: "Conditional execution with a braced body.",
+  if: "Conditional execution of a braced block or one statement.",
   else: "The alternative branch of an if statement.",
-  for: "Iterate with for-of or for (let index = 0; index < count; index++) { ... }.",
-  while: "Repeat a braced body while its condition is true.",
+  for: "Iterate with for-of, for await, or for (let index = 0; index < count; index++) { ... }.",
+  while: "Repeat a block or statement while its condition is true.",
   switch: "Run the case matching a value. Each case is its own scope and runs on into the next unless it ends in break, return, throw or continue.",
   case: "A value to match in a switch. Duplicate constant cases are rejected.",
   default: "Runs when no case matches. Not needed when the cases cover every value of the type.",

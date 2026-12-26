@@ -97,9 +97,11 @@ export function readType(parser) {
     else if (token.kind === "-") value = { kind: "literal", value: -parser.expect("number").value };
     else if (token.kind === "identifier") {
       const args = [];
-      const member = parser.eat(".") ? parser.expect("identifier") : null;
-      if (!member && parser.eat("<")) { do { args.push(union()); } while (parser.eat(",")); parser.expectClose(); }
-      value = { kind: "reference", name: token.value, args, ...(member ? { member: member.value } : {}), start: token.start, end: (member ?? token).end };
+      const path = [];
+      let last = token;
+      while (parser.eat(".")) path.push((last = parser.expect("identifier")).value);
+      if (parser.eat("<")) { do { args.push(union()); } while (parser.eat(",")); parser.expectClose(); }
+      value = { kind: "reference", name: token.value, args, ...(path.length ? { path } : {}), start: token.start, end: last.end };
     }
     else parser.error("Expected a type", token.start);
     while (parser.eat("[")) { parser.expect("]"); value = { kind: "array", element: value }; }
@@ -129,8 +131,17 @@ export function typeAnnotations(node, result = []) {
   return result;
 }
 
+// What a generator may be annotated to return.
+const ITERABLES = new Set(["Iterable", "Iterator", "IterableIterator", "Generator", "AsyncIterable", "AsyncIterator", "AsyncIterableIterator", "AsyncGenerator"]);
 const UNKNOWN = { kind: "unknown" };
 const ANY = { kind: "any" };
+const REGEXP_PROPERTIES = { lastIndex: "number", source: "string", flags: "string", global: "boolean", ignoreCase: "boolean", multiline: "boolean", sticky: "boolean", unicode: "boolean", dotAll: "boolean" };
+const STRING_METHODS = {
+  string: ["slice", "substring", "trim", "trimStart", "trimEnd", "toUpperCase", "toLowerCase", "charAt", "replace", "replaceAll", "padStart", "padEnd", "repeat", "normalize", "concat"],
+  boolean: ["includes", "startsWith", "endsWith"],
+  number: ["indexOf", "lastIndexOf", "charCodeAt", "search", "localeCompare"],
+  any: ["match", "matchAll"],
+};
 const UNDEFINED = { kind: "undefined" };
 // recursive aliases make type values cyclic, so identity keys stand in for a repeat visit
 function identify(value, seen = new Map()) {
@@ -173,6 +184,7 @@ function compare(expected, actual, strict, base, pending) {
   if (expected.kind === "union") return expected.members.some(value => accepts(value, actual, strict, base, pending));
   if (expected.kind === "void") return actual.kind === "undefined" || actual.kind === "void";
   if (expected.kind === "literal") return actual.kind === "literal" && expected.value === actual.value;
+  if (expected.kind === "iterator" && !expected.async && ["array", "string"].includes(actual.kind === "literal" ? typeof actual.value : actual.kind)) return accepts(expected.element, actual.element ?? { kind: "string" }, strict, base, pending);
   if (actual.kind === "literal") return expected.kind === typeof actual.value;
   // a constrained parameter stands in for its constraint everywhere except against another parameter
   if (actual.kind === "parameter" && actual.constraint && expected.kind !== "parameter") return accepts(expected, actual.constraint, strict, base);
@@ -186,9 +198,10 @@ function compare(expected, actual, strict, base, pending) {
     if (actual.params.filter(param => !param.optional && !param.rest).length > expected.params.filter(param => !param.optional && !param.rest).length) return false;
     return actual.params.every((param, index) => !expected.params[index] || accepts(param.value, expected.params[index].value, strict, base, pending)) && (expected.result.kind === "void" || accepts(expected.result, actual.result, strict, base, pending));
   }
+  if (expected.kind === "iterator") return !!expected.async === !!actual.async && accepts(expected.element, actual.element, strict, base, pending);
   if (expected.kind === "array") return accepts(expected.element, actual.element, strict, base, pending);
   if (expected.kind === "promise") return accepts(expected.result, actual.result, strict, base, pending);
-  if (expected.kind === "object") return Object.entries(expected.properties).every(([name, value]) => accepts(value, Object.hasOwn(actual.properties, name) ? actual.properties[name] : UNDEFINED, strict, base, pending));
+  if (expected.kind === "object") return Object.entries(expected.properties).every(([name, value]) => accepts(value, Object.hasOwn(actual.properties, name) ? actual.properties[name] : actual.index ?? UNDEFINED, strict, base, pending));
   return true;
 }
 
@@ -201,8 +214,10 @@ function describe(value, seen = new Set()) {
   if (value.kind === "literal") return `${typeof value.value} literal ${JSON.stringify(value.value)}`;
   if (value.kind === "union") return value.members.map(member => describe(member, seen)).join(" | ");
   if (value.kind === "array") return `(${describe(value.element, seen)})[]`;
+  if (value.kind === "iterator") return `${value.async ? "AsyncIterable" : "Iterable"}<${describe(value.element, seen)}>`;
+  if (value.kind === "regexp") return "RegExp";
   if (value.kind === "promise") return `Promise<${describe(value.result, seen)}>`;
-  if (value.kind === "object") return `{ ${Object.entries(value.properties).map(([name, type]) => `${name}: ${describe(type, seen)}`).join(", ")} }`;
+  if (value.kind === "object") return `{ ${[...Object.entries(value.properties).map(([name, type]) => `${name}: ${describe(type, seen)}`), ...(value.index ? [`[key: string]: ${describe(value.index, seen)}`] : [])].join(", ")} }`;
   return value.kind;
 }
 
@@ -226,6 +241,8 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
   const assignments = [];
   const calls = [];
   const variables = [];
+  const empty = [];
+  const memberships = [];
   const flows = new WeakMap();
   const contextualResults = new WeakMap();
   const patternDefaults = new Map();
@@ -266,8 +283,10 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
   const reexportedTypes = new Map(owners.map(owner => [owner, new Map()]));
   const exportedType = (owner, name) => {
     const alias = typeScopes.get(owner)?.get(name);
+    if (name === "default") return owner?.body.find(node => node.exportDefault && ["ClassDeclaration", "EnumDeclaration"].includes(node.type));
     return alias?.exported && ownerOf(alias) === owner ? alias : reexportedTypes.get(owner)?.get(name);
   };
+  const typeNamespaces = new Map(owners.map(owner => [owner, new Map()]));
   for (const owner of owners) {
     const scope = typeScopes.get(owner);
     for (const node of owner.body) if (["TypeAliasDeclaration", "InterfaceDeclaration", "ClassDeclaration", "EnumDeclaration"].includes(node.type)) {
@@ -277,6 +296,8 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     for (const node of owner.body) if (node.type === "ImportDeclaration") {
       const target = owners.find(owner => owner.filename === node.target);
       for (const specifier of node.specifiers) {
+        if (specifier.namespace && target) typeNamespaces.get(owner).set(specifier.local.name, target);
+        if (specifier.namespace || node.external) continue;
         const alias = exportedType(target, specifier.imported.name);
         // Classes and enums are values and types at once, so a plain import brings both.
         if (!node.typeOnly && !["ClassDeclaration", "EnumDeclaration"].includes(alias?.type)) continue;
@@ -287,6 +308,11 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     }
     for (const node of owner.body) if (node.type === "ExportNamedDeclaration") {
       const target = owners.find(owner => owner.filename === node.target);
+      if (!target) continue;
+      if (node.all) for (const name of [...typeScopes.get(target).keys(), ...reexportedTypes.get(target).keys()]) {
+        const alias = exportedType(target, name);
+        if (alias && !scope.has(name)) reexportedTypes.get(owner).set(name, alias);
+      }
       for (const specifier of node.specifiers) {
         const alias = exportedType(target, specifier.imported.name);
         if (alias) reexportedTypes.get(owner).set(specifier.local.name, alias);
@@ -297,16 +323,25 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
   const resolving = new Map();
   function resolveType(value, location, seen = new Set(), substitutions = new Map()) {
     if (value.kind === "reference") {
-      if (value.member) {
-        const owner = typeScopes.get(ownerOf(location)).get(value.name);
-        if (owner?.type !== "EnumDeclaration") fail(`'${value.name}' is not an enum, so it has no member types`, value);
-        const member = owner.members.find(member => member.key.name === value.member);
-        if (!member) fail(`Enum '${value.name}' has no member '${value.member}'`, value);
-        analysis.typeReferences.set(value, { kind: "type", id: owner.id, declaration: owner });
-        return { kind: "literal", value: member.value.value };
+      let pathAlias = null;
+      if (value.path) {
+        const path = [...value.path];
+        const owner = ownerOf(location);
+        const space = typeNamespaces.get(owner).get(value.name);
+        const alias = space ? exportedType(space, path.shift()) : typeScopes.get(owner).get(value.name);
+        if (space && !alias) fail(`Module '${value.name}' does not export type '${value.path[0]}'`, value);
+        if (path.length) {
+          const label = [value.name, ...value.path.slice(0, -1)].join(".");
+          if (alias?.type !== "EnumDeclaration" || path.length > 1) fail(`'${label}' is not an enum, so it has no member types`, value);
+          const member = alias.members.find(member => member.key.name === path[0]);
+          if (!member) fail(`Enum '${label}' has no member '${path[0]}'`, value);
+          analysis.typeReferences.set(value, { kind: "type", id: alias.id, declaration: alias });
+          return { kind: "literal", value: member.value.value };
+        }
+        pathAlias = alias;
       }
-      if (substitutions.has(value.name)) return substitutions.get(value.name);
-      const generic = genericOwners.find(owner => location.start >= owner.start && location.start < owner.end && owner.typeParameters.value.names.includes(value.name));
+      if (!pathAlias && substitutions.has(value.name)) return substitutions.get(value.name);
+      const generic = !pathAlias && genericOwners.find(owner => location.start >= owner.start && location.start < owner.end && owner.typeParameters.value.names.includes(value.name));
       if (generic) {
         if (value.args.length) fail("Type parameters cannot take type arguments", value);
         const definition = generic.typeParameters.value.params?.find(param => param.name === value.name);
@@ -316,7 +351,12 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
         return { kind: "parameter", name: value.name, owner: generic.start, constraint };
       }
       const lexicalClass = analysis.classes.filter(node => node.id.name === value.name && node.start <= location.start && location.end <= node.end).sort((left, right) => left.end - left.start - (right.end - right.start))[0];
-      const alias = lexicalClass ?? typeScopes.get(ownerOf(location)).get(value.name);
+      const alias = pathAlias ?? lexicalClass ?? typeScopes.get(ownerOf(location)).get(value.name);
+      if (!alias && ITERABLES.has(value.name)) {
+        if (!value.args.length) fail(`Type '${value.name}' expects the type it yields, such as ${value.name}<number>`, value);
+        return { kind: "iterator", ...(value.name.startsWith("Async") ? { async: true } : {}), element: resolveType(value.args[0], location, seen, substitutions) };
+      }
+      if (!alias && value.name === "RegExp" && !value.args.length) return { kind: "regexp" };
       if (!alias) fail(`Unknown type '${value.name}'`, value);
       analysis.typeReferences.set(value, { kind: "type", id: alias.id, declaration: alias });
       if (seen.has(alias)) fail(`Circular type alias '${value.name}'`, value);
@@ -412,9 +452,11 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
       const assignment = assignments.find(node => node.left.type === "MemberExpression" && node.left.object.type === "ThisExpression" && (node.left.computed ? node.left.property.value : node.left.property.name) === key && analysis.classContexts.get(node.left.object)?.declaration === declaration);
       return assignment ? substitute(widen(infer(assignment.right, seen)), substitutions) : member ? UNKNOWN : UNDEFINED;
     }
-    if (value.kind === "object") return Object.hasOwn(value.properties, key) ? value.properties[key] : UNDEFINED;
+    if (value.kind === "object") return Object.hasOwn(value.properties, key) ? value.properties[key] : value.index ?? UNDEFINED;
     if ((value.kind === "array" || value.kind === "string") && key === "length") return { kind: "number" };
     if (value.kind === "array" && /^(0|[1-9]\d*)$/.test(key)) return value.element;
+    if (value.kind === "iterator") return ANY;
+    if (value.kind === "regexp" && Object.hasOwn(REGEXP_PROPERTIES, key)) return { kind: REGEXP_PROPERTIES[key] };
     if (["null", "undefined"].includes(value.kind)) return UNDEFINED;
     if (value.kind === "parameter" && value.constraint) return property(value.constraint, key, seen);
     return UNKNOWN;
@@ -440,9 +482,12 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     if (node.type === "AssignmentStatement") assignments.push(node);
     if (["CallExpression", "NewExpression"].includes(node.type)) calls.push(node);
     if (node.init && node.id) variables.push(node);
+    if (node.type === "VariableDeclaration" && !node.init) empty.push(node);
+    if (node.type === "BinaryExpression" && node.operator === "in") memberships.push(node);
   });
   function resultOf(fn, seen) {
     if (fn.returnType) return typeOf(fn.returnType);
+    if (fn.generator) return { kind: "iterator", ...(fn.async ? { async: true } : {}), element: merge(yields(fn.body).map(node => yielded(node, seen))) };
     const result = fn.body.type === "BlockStatement" ? merge(returns(fn.body).map(node => infer(node.argument, seen)).concat(terminates(fn.body, seen) ? [] : [UNDEFINED])) : infer(fn.body, seen);
     return fn.async ? { kind: "promise", result: unwrap(result) } : result;
   }
@@ -454,13 +499,14 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     if (["instance", "constructor"].includes(value.kind)) return { ...value, args: value.args.map(argument => substitute(argument, bindings, shells)) };
     if (value.kind === "parameter") return bindings.get(`${value.owner}:${value.name}`) ?? value;
     if (value.kind === "array") return { ...value, element: substitute(value.element, bindings, shells) };
+    if (value.kind === "iterator") return { ...value, element: substitute(value.element, bindings, shells) };
     if (value.kind === "promise") return { ...value, result: substitute(value.result, bindings, shells) };
     if (value.kind === "union") return merge(value.members.map(member => substitute(member, bindings, shells)));
     if (value.kind === "object") {
       // a recursive type reaches itself again, so the shell keeps the rewritten copy cyclic too
       const shell = {};
       shells.set(value, shell);
-      return Object.assign(shell, { ...value, properties: Object.fromEntries(Object.entries(value.properties).map(([key, member]) => [key, substitute(member, bindings, shells)])) });
+      return Object.assign(shell, { ...value, properties: Object.fromEntries(Object.entries(value.properties).map(([key, member]) => [key, substitute(member, bindings, shells)])) }, value.index ? { index: substitute(value.index, bindings, shells) } : {});
     }
     if (value.kind === "signature") return { ...value, params: value.params.map(param => ({ ...param, value: substitute(param.value, bindings, shells) })), result: substitute(value.result, bindings, shells) };
     return value;
@@ -502,9 +548,10 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     const args = flattenArguments(call.arguments);
     contract.params.forEach((param, index) => {
       for (const argument of param.rest ? args.slice(index) : [args[index]]) {
-        contextualize(argument, substitute(param.rest ? param.value.element : param.value, bindings));
+        const value = param.rest ? param.value.element ?? UNKNOWN : param.value;
+        contextualize(argument, substitute(value, bindings));
         const actual = infer(argument, seen);
-        collect(param.rest ? param.value.element : param.value, actual.kind === "function" ? signature(actual.node, seen) : actual);
+        collect(value, actual.kind === "function" ? signature(actual.node, seen) : actual);
       }
     });
     // fill in defaults for unresolved type parameters
@@ -541,12 +588,32 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
   function widen(value) {
     if (value.kind === "literal") return { kind: typeof value.value };
     if (value.kind === "array") return { ...value, element: widen(value.element) };
-    if (value.kind === "object") return { ...value, properties: Object.fromEntries(Object.entries(value.properties).map(([key, member]) => [key, widen(member)])) };
+    if (value.kind === "object") return { ...value, properties: Object.fromEntries(Object.entries(value.properties).map(([key, member]) => [key, widen(member)])), ...(value.index ? { index: widen(value.index) } : {}) };
     if (value.kind === "union") return merge(value.members.map(widen));
     return value;
   }
   // Literals act as their primitive in arithmetic and method calls, and so does
   // a union that is all one primitive, such as what two grouped cases leave.
+  // A let or state that starts empty has no type of its own yet: it is whatever
+  // the code goes on to assign, or still empty.
+  function evolves(binding) {
+    const declaration = analysis.declarations.get(binding);
+    if (annotated.has(binding) || !["let", "state"].includes(binding?.kind) || declaration?.id.type !== "Identifier" || !["VariableDeclaration", "StateDeclaration"].includes(declaration.type)) return false;
+    return !declaration.init || [null, undefined].includes((analysis.constantOf(declaration.init) ?? { value: 0 }).value);
+  }
+  function evolved(binding, seen) {
+    if (seen.has(binding)) return { kind: "never" };
+    seen = new Set(seen).add(binding);
+    const { init } = analysis.declarations.get(binding);
+    const values = assignments.flatMap(node => {
+      if (node.left.type !== "Identifier") return assignmentTargets(node.left).some(leaf => analysis.resolved.get(leaf) === binding) ? [UNKNOWN] : [];
+      if (analysis.resolved.get(node.left) !== binding) return [];
+      if (["=", "??=", "||=", "&&="].includes(node.operator)) return [widen(infer(node.right, seen))];
+      return [node.operator === "+=" && primitive(infer(node.right, seen)).kind === "string" ? { kind: "string" } : { kind: "number" }];
+    });
+    return merge([init ? infer(init, seen) : UNDEFINED, ...values]);
+  }
+  const wellKnownSymbol = node => node.type === "MemberExpression" && !node.computed && node.object.type === "Identifier" && node.object.name === "Symbol" && analysis.resolved.get(node.object)?.kind === "global";
   function primitive(value) {
     if (!["literal", "union"].includes(value.kind)) return value;
     const wide = widen(value);
@@ -587,8 +654,10 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
       const binding = analysis.resolved.get(node) ?? declared.get(node);
       if (flows.get(node)?.has(binding)) return flows.get(node).get(binding);
       if (annotated.has(binding)) return annotated.get(binding);
-      if (binding?.kind === "global") return ANY;
+      if (["global", "external"].includes(binding?.kind)) return ANY;
       const declaration = analysis.declarations.get(binding);
+      if (declaration?.type === "NamespaceDeclaration") return infer(declaration.init, seen);
+      if (evolves(binding)) return evolved(binding, seen);
       if (["FunctionDeclaration", "FunctionExpression"].includes(declaration?.type)) return { kind: "function", node: declaration };
       if (declaration?.type === "ClassDeclaration" || declaration?.type === "ClassExpression") return classType(declaration, "constructor");
       if (declaration?.type === "EnumDeclaration") {
@@ -608,6 +677,7 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     if (node.type === "ClassExpression") return classType(node, "constructor");
     if (["ThisExpression", "Super"].includes(node.type)) {
       const context = analysis.classContexts.get(node);
+      if (!context.declaration) return widen(infer(context.object, seen));
       const value = classType(context.declaration, context.member.static ? "constructor" : "instance");
       return node.type === "Super" ? baseType(value) : value;
     }
@@ -616,7 +686,11 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
       if (callee.kind === "any") return ANY;
       return callee.kind === "constructor" ? constructorSignature(callee, node, seen).result : UNKNOWN;
     }
-    if (node.type === "SpreadElement") return infer(node.argument, seen).element ?? UNKNOWN;
+    if (node.type === "SpreadElement") return elementOf(infer(node.argument, seen));
+    if (node.type === "RegExpLiteral") return { kind: "regexp" };
+    if (node.type === "UpdateExpression") return primitive(infer(node.statement.left, seen)).kind === "bigint" ? { kind: "bigint" } : { kind: "number" };
+    if (node.type === "YieldExpression") return ANY;
+    if (node.type === "ImportExpression") return { kind: "promise", result: ANY };
     if (node.type === "ArrowFunctionExpression" || node.type === "FunctionExpression") return { kind: "function", node };
     if (node.type === "AwaitExpression") return unwrap(infer(node.argument, seen));
     if (node.type === "TemplateLiteral") return { kind: "string" };
@@ -631,10 +705,11 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
       return { kind: "number" };
     }
     if (node.type === "BinaryExpression") {
-      if (["===", "!==", "<", "<=", ">", ">=", "instanceof"].includes(node.operator)) return { kind: "boolean" };
+      if (["===", "!==", "<", "<=", ">", ">=", "instanceof", "in"].includes(node.operator)) return { kind: "boolean" };
       const left = primitive(infer(node.left, seen));
       const right = primitive(infer(node.right, seen));
       if (node.operator === "+") {
+        if (left.kind === "never" || right.kind === "never") return left.kind === "never" ? right : left;
         if (left.kind === "string" || right.kind === "string") return { kind: "string" };
         if (left.kind === "bigint" && right.kind === "bigint") return { kind: "bigint" };
         return left.kind === "number" && right.kind === "number" ? { kind: "number" } : UNKNOWN;
@@ -648,22 +723,39 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
       return merge([left, infer(node.right, seen)]);
     }
     if (node.type === "ConditionalExpression") return merge([infer(node.consequent, seen), infer(node.alternate, seen)]);
-    if (node.type === "ArrayExpression") return { kind: "array", element: merge(node.elements.map(item => item.type === "SpreadElement" ? infer(item.argument, seen).element ?? UNKNOWN : infer(item, seen))) };
+    if (node.type === "ArrayExpression") return { kind: "array", element: merge(node.elements.map(item => infer(item, seen))) };
     if (node.type === "ObjectExpression") {
       const properties = Object.create(null);
+      let index = null;
       for (const item of node.properties) {
         if (item.type === "SpreadElement") {
           const value = infer(item.argument, seen);
-          if (value.kind !== "object") return UNKNOWN;
+          if (value.kind !== "object" || value.index) return UNKNOWN;
           Object.assign(properties, value.properties);
-        } else properties[item.key.name ?? item.key.value] = infer(item.value, seen);
+          continue;
+        }
+        const constant = item.computed && analysis.constantOf(item.computed);
+        if (item.computed && !constant) {
+          // Symbols never clash with named properties. Any other key may be one of them.
+          if (wellKnownSymbol(item.computed)) continue;
+          const value = item.kind === "get" ? resultOf(item.value, seen) : item.kind === "set" ? UNKNOWN : infer(item.value, seen);
+          for (const key of Object.keys(properties)) properties[key] = merge([properties[key], value]);
+          index = merge([...(index ? [index] : []), value]);
+          continue;
+        }
+        const key = constant ? String(constant.value) : item.key.name ?? item.key.value;
+        if (item.kind === "get") properties[key] = resultOf(item.value, seen);
+        else if (item.kind === "set") properties[key] ??= item.value.params[0].typeAnnotation ? typeOf(item.value.params[0].typeAnnotation) : UNKNOWN;
+        else properties[key] = infer(item.value, seen);
       }
-      return { kind: "object", properties };
+      return { kind: "object", properties, ...(index ? { index } : {}) };
     }
     if (node.type === "MemberExpression") {
       const key = node.computed ? node.property.type === "Literal" ? node.property.value : null : node.property.name;
       const receiver = infer(node.object, seen);
-      return key !== null ? property(receiver, key, seen) : receiver.kind === "array" ? receiver.element : UNKNOWN;
+      if (key !== null) return property(receiver, key, seen);
+      if (receiver.kind === "object" && receiver.index) return merge([...Object.values(receiver.properties), receiver.index]);
+      return receiver.kind === "array" ? receiver.element : UNKNOWN;
     }
     if (node.type === "CallExpression") {
       const callee = infer(node.callee, seen);
@@ -674,11 +766,11 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
         const receiver = primitive(infer(node.callee.object, seen));
         const method = node.callee.computed ? node.callee.property.value : node.callee.property.name;
         if (receiver.kind === "string" || receiver.kind === "literal" && typeof receiver.value === "string") {
-          if (["slice", "substring", "trim", "trimStart", "trimEnd", "toUpperCase", "toLowerCase", "charAt"].includes(method)) return { kind: "string" };
-          if (["includes", "startsWith", "endsWith"].includes(method)) return { kind: "boolean" };
-          if (["indexOf", "lastIndexOf", "charCodeAt"].includes(method)) return { kind: "number" };
+          const result = Object.keys(STRING_METHODS).find(kind => STRING_METHODS[kind].includes(method));
+          if (result) return { kind: result };
           if (method === "split") return { kind: "array", element: { kind: "string" } };
         }
+        if (receiver.kind === "regexp") return method === "test" ? { kind: "boolean" } : method === "exec" ? ANY : UNKNOWN;
         if (receiver.kind === "array") {
           if (["slice", "filter", "concat"].includes(method)) return receiver;
           if (["includes", "some", "every"].includes(method)) return { kind: "boolean" };
@@ -691,6 +783,26 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
       }
     }
     return UNKNOWN;
+  }
+  // The yields that belong to a generator, not to functions inside it.
+  function yields(node, result = []) {
+    if (!node || ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "MethodDefinition"].includes(node.type)) return result;
+    if (node.type === "YieldExpression") result.push(node);
+    for (const [key, value] of Object.entries(node)) {
+      if (["key", "source"].includes(key)) continue;
+      if (Array.isArray(value)) value.forEach(child => child?.type && yields(child, result));
+      else if (value?.type) yields(value, result);
+    }
+    return result;
+  }
+  const yielded = (node, seen) => node.delegate ? elementOf(infer(node.argument, seen)) : infer(node.argument, seen);
+  // What looping over a value gives.
+  function elementOf(value) {
+    if (value.kind === "instance") {
+      const iterate = classMember(value, "[Symbol.iterator]") ?? classMember(value, "[Symbol.asyncIterator]");
+      if (iterate) return substitute(resultOf(iterate, new Set()), classSubstitutions(value)).element ?? UNKNOWN;
+    }
+    return value.element ?? (primitive(value).kind === "string" ? { kind: "string" } : value.kind === "any" ? ANY : UNKNOWN);
   }
   function returns(node, result = []) {
     if (!node || ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "ClassDeclaration", "ClassExpression", "MethodDefinition"].includes(node.type)) return result;
@@ -874,8 +986,30 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
       if (Array.isArray(child)) for (const item of child) current = flow(item, current);
       else if (child?.type) current = flow(child, current);
     }
+    const before = node.type === "AssignmentStatement" && node.left.type === "Identifier" ? current.get(analysis.resolved.get(node.left)) : null;
     invalidate(node, current);
+    // Where the type rules undefined out, checkAssigned vouches for every read instead.
+    if (node.type === "VariableDeclaration" && !node.init && accepts(annotated.get(declared.get(node.id)) ?? UNDEFINED, UNDEFINED, true, baseType)) current.set(declared.get(node.id), UNDEFINED);
+    if (node.type === "AssignmentStatement" && node.left.type === "Identifier") {
+      const binding = analysis.resolved.get(node.left);
+      const value = assignedType(node, binding, before);
+      if (value) current.set(binding, value);
+    }
     return current;
+  }
+  // What a variable holds straight after an assignment, when that says more than its declaration.
+  function assignedType(node, binding, before) {
+    if (!["=", "??="].includes(node.operator)) return null;
+    const known = annotated.get(binding) ?? (evolves(binding) ? evolved(binding, new Set()) : null);
+    if (!known) return null;
+    const parts = value => value.kind === "union" ? value.members : [value];
+    let actual = infer(node.right);
+    if (node.operator === "??=") actual = merge([...parts(before ?? known).filter(value => !["null", "undefined"].includes(value.kind)), actual]);
+    if (parts(actual).some(value => ["unknown", "any"].includes(value.kind))) return null;
+    if (!annotated.has(binding)) return widen(actual);
+    if (known.kind !== "union") return null;
+    const possible = known.members.filter(member => parts(actual).some(value => accepts(member, value, true, baseType)));
+    return possible.length ? merge(possible) : null;
   }
   // Forget what an assignment or call may have changed.
   function invalidate(node, environment) {
@@ -936,12 +1070,14 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     if (node.callee.type === "MemberExpression") {
       const receiver = infer(node.callee.object);
       const method = node.callee.computed ? node.callee.property.value : node.callee.property.name;
+      if (primitive(receiver).kind === "string" && ["replace", "replaceAll"].includes(method)) contextualize(node.arguments[1], { kind: "signature", params: [{ value: { kind: "string" } }], result: UNKNOWN });
       if (receiver.kind === "array" && ["map", "filter", "find", "findIndex", "some", "every", "forEach"].includes(method)) contextualize(node.arguments[0], { kind: "signature", params: [{ value: receiver.element }, { value: { kind: "number" } }, { value: receiver }], result: UNKNOWN });
     }
   }
   walk(program, node => {
     if (node.type === "ForOfStatement") {
-      const element = infer(node.right).element ?? UNKNOWN;
+      let element = elementOf(infer(node.right));
+      if (node.await) element = unwrap(element);
       if (node.id.typeAnnotation) check(typeOf(node.id.typeAnnotation), element, node.right);
       else annotate(node.id, element);
     }
@@ -970,6 +1106,14 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     const members = receiver.kind === "union" ? receiver.members : [receiver];
     if (members.some(value => value.kind === "unknown" || !node.optional && ["null", "undefined"].includes(value.kind))) fail("Property access requires a non-null, known value; narrow it first", node.object);
   });
+  for (const node of memberships) {
+    const value = primitive(infer(node.right));
+    if (["string", "number", "bigint", "boolean", "null", "undefined"].includes(value.kind)) fail(`'in' looks for a property of an object, not of ${describe(value)}`, node.right);
+  }
+  for (const node of empty) {
+    const binding = declared.get(node.id);
+    if (annotated.has(binding) && !accepts(annotated.get(binding), UNDEFINED, true, baseType)) checkAssigned(node, binding);
+  }
   for (const node of variables) if (node.id.typeAnnotation) check(typeOf(node.id.typeAnnotation), infer(node.init), node.init);
   for (const [pattern, expected] of patternDefaults) check(expected, infer(pattern.right), pattern.right);
   walk(program, node => {
@@ -978,6 +1122,105 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     if (node.type === "AssignmentPattern" && node.typeAnnotation) check(typeOf(node.typeAnnotation), infer(node.right), node.right);
     if (node.type === "RestElement" && node.typeAnnotation && typeOf(node.typeAnnotation).kind !== "array") fail("Rest parameters require an array type", node);
   });
+  // `let x: number` promises a number, so every read must come after an assignment
+  // on every path. Reads inside nested functions are taken to run later.
+  function checkAssigned(declaration, binding) {
+    // States: true once assigned, false until then, null where control never arrives.
+    const both = (left, right) => left === null ? right : right === null ? left : left && right;
+    const targets = [];
+    let label = null;
+    function read(node, state) {
+      if (state !== false || !node?.type || node.type === "TypeAnnotation" || ["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "MethodDefinition"].includes(node.type)) return;
+      if (node.type === "Identifier" && analysis.resolved.get(node) === binding) {
+        throw new NiralScriptError("NRS074", `'${binding.name}' is read before it has a value`, sourceLocation(program, node));
+      }
+      for (const [key, value] of Object.entries(node)) {
+        if (["key", "source"].includes(key)) continue;
+        for (const child of Array.isArray(value) ? value : [value]) read(child, state);
+      }
+    }
+    const sequence = (nodes, state) => nodes.reduce((current, node) => run(node, current), state);
+    // Runs a loop or switch body, collecting the states at its breaks and continues.
+    function within(node, body) {
+      const target = { loop: node.type !== "SwitchStatement", label, breaks: null, continues: null };
+      label = null;
+      targets.push(target);
+      const end = body(target);
+      targets.pop();
+      return [end, target];
+    }
+    function run(node, state) {
+      if (!node || state === null) return state;
+      switch (node.type) {
+        case "VariableDeclaration":
+          if (node === declaration) return false;
+          read(node.init, state); read(node.id, state);
+          return state;
+        case "AssignmentStatement": {
+          const writes = node.operator === "=" && assignmentTargets(node.left).some(leaf => analysis.resolved.get(leaf) === binding);
+          if (!writes) read(node.left, state);
+          read(node.right, state);
+          return writes || state;
+        }
+        case "ReturnStatement":
+        case "ThrowStatement": read(node.argument, state); return null;
+        case "BreakStatement":
+        case "ContinueStatement": {
+          const isBreak = node.type === "BreakStatement";
+          const target = targets.findLast(target => node.label ? target.label === node.label.name : isBreak || target.loop);
+          const key = isBreak ? "breaks" : "continues";
+          target[key] = both(target[key], state);
+          return null;
+        }
+        case "Program":
+        case "BlockStatement":
+        case "StatementList": return sequence(node.body, state);
+        case "LabeledStatement": label = node.label.name; return run(node.body, state);
+        case "IfStatement":
+          read(node.test, state);
+          return both(run(node.consequent, state), node.alternate ? run(node.alternate, state) : state);
+        case "WhileStatement": {
+          read(node.test, state);
+          const [, target] = within(node, () => run(node.body, state));
+          return both(node.test.value === true ? null : state, target.breaks);
+        }
+        case "DoWhileStatement": {
+          const [end, target] = within(node, () => run(node.body, state));
+          const tested = both(end, target.continues);
+          read(node.test, tested);
+          return both(node.test.value === true ? null : tested, target.breaks);
+        }
+        case "ForStatement": {
+          const entry = run(node.init, state);
+          read(node.test, entry);
+          const [end, target] = within(node, () => run(node.body, entry));
+          run(node.update, both(end, target.continues));
+          return both(node.test ? entry : null, target.breaks);
+        }
+        case "ForOfStatement":
+        case "ForInStatement": {
+          read(node.right, state);
+          const [, target] = within(node, () => run(node.body, state));
+          return both(state, target.breaks);
+        }
+        case "SwitchStatement": {
+          read(node.discriminant, state);
+          for (const clause of node.cases) read(clause.test, state);
+          const [end, target] = within(node, () => node.cases.reduce((previous, clause) => sequence(clause.body, both(state, previous)), null));
+          const complete = node.cases.some(clause => !clause.test) || uncovered(node)?.length === 0;
+          return both(both(end, target.breaks), complete ? null : state);
+        }
+        case "TryStatement": {
+          const end = both(run(node.block, state), node.handler ? run(node.handler.body, state) : null);
+          const after = node.finalizer ? run(node.finalizer, state) : state;
+          return after === null || end === null ? null : after || end;
+        }
+        case "FunctionDeclaration": return state;
+        default: read(node, state); return state;
+      }
+    }
+    run(binding.scope.owner ?? ownerOf(declaration), true);
+  }
   // Destructuring assignment writes existing bindings, so each leaf is checked against its projection.
   function checkPatternTargets(pattern, value, origin) {
     if (pattern.type === "ArrayPattern") {
@@ -1011,6 +1254,10 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     const expected = assignmentType(node.left);
     let actual = infer(node.right);
     if (node.update) actual = { kind: "number" };
+    else if (node.operator === "delete") {
+      if ((strictTypes || contracted(node.left)) && !["unknown", "any"].includes(expected.kind) && !accepts(expected, UNDEFINED, strictTypes, baseType)) fail(`delete needs an optional property; this one is always ${describe(expected)}`, node.left);
+      continue;
+    } else if (["??=", "||=", "&&="].includes(node.operator)) { /* assigns the right side as it is */ }
     else if (node.operator === "+=") actual = expected.kind === "string" || actual.kind === "string" || actual.kind === "literal" && typeof actual.value === "string" ? { kind: "string" } : expected.kind === "bigint" ? { kind: "bigint" } : { kind: "number" };
     else if (node.operator !== "=") actual = expected.kind === "bigint" ? { kind: "bigint" } : { kind: "number" };
     if (node.left.type === "MemberExpression") {
@@ -1082,6 +1329,12 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
   for (const fn of functions) {
     if (!fn.returnType && !contextualResults.has(fn)) continue;
     let expected = fn.returnType ? typeOf(fn.returnType) : contextualResults.get(fn);
+    if (fn.generator) {
+      if (!fn.returnType) continue;
+      if (expected.kind !== "iterator" || !!expected.async !== !!fn.async) fail(`A${fn.async ? "n async" : ""} generator returns ${fn.async ? "AsyncIterable" : "Iterable"}<T>`, fn.returnType);
+      for (const node of yields(fn.body)) check(expected.element, yielded(node), node);
+      continue;
+    }
     if (!fn.returnType && expected.kind === "void") continue;
     if (fn.async) {
       if (expected.kind !== "promise") fail("Async return annotations require Promise<T>", fn.returnType ?? fn);

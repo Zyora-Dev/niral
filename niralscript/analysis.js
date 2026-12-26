@@ -5,6 +5,8 @@ import { ExpressionParser, patternBindings, patternExpressions } from "./express
 import { checkTypes } from "./types.js";
 
 const EMPTY_CHILDREN = Object.freeze([]);
+const MATCHED_TEXT = Object.freeze({ type: "Literal", value: "" });
+const TEXT_METHODS = new Set("slice substring trim trimStart trimEnd toUpperCase toLowerCase charAt replace replaceAll padStart padEnd repeat normalize concat".split(" "));
 const CALLBACK_METHODS = new Set(["map", "filter", "find", "findIndex", "some", "every", "forEach", "reduce"]);
 // Hoisted so the hot traversals test membership without allocating a literal per node.
 const FUNCTION_LIKE = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "MethodDefinition"]);
@@ -44,6 +46,9 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
   const catches = [];
   const throws = [];
   const switches = [];
+  // Imports that stay imports in the output: npm packages and JavaScript files.
+  const externals = [];
+  let disposes = false;
   const defaultSources = [];
   const ambient = new Map([...globals].map(name => [name, { name, kind: "global" }]));
   const root = { parent: { bindings: ambient }, bindings: new Map(), depth: 0, async: topLevelAwait };
@@ -66,9 +71,22 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
   // A module exports a name when it declares it with `export`, or re-exports it from
   // another module; re-exports are followed to the binding that holds the real value.
   function resolveExport(target, name) {
-    const binding = target.bindings.get(name);
-    if (!binding || !declarations.get(binding)?.exported || binding.scope !== target) return null;
+    const binding = name === "default" ? target.defaultExport : target.bindings.get(name);
+    if (!binding || name !== "default" && !declarations.get(binding)?.exported || binding.scope !== target) return null;
     return binding.reexport ?? binding;
+  }
+
+  // `import * as name`: a constant object of everything the module exports.
+  function declareNamespace(id, target, scope, node) {
+    const names = [...target.bindings.keys()].filter(name => resolveExport(target, name));
+    const at = { start: node.start, end: node.start };
+    const init = { type: "ObjectExpression", namespace: true, properties: names.map(name => {
+      const value = { type: "Identifier", name, ...at };
+      resolved.set(value, resolveExport(target, name));
+      return { type: "Property", key: { type: "Identifier", name, ...at }, value, shorthand: false, ...at };
+    }), ...at };
+    declareName(id, "const", scope, id.end, { type: "NamespaceDeclaration", id, init, target: node.target, exported: node.exported }, false, []);
+    return scope.bindings.get(id.name);
   }
 
   function declareName(id, kind, scope, end, declaration, shorthand, path) {
@@ -99,11 +117,11 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
     return binding;
   }
 
-  function expression(node, scope, deferred, shorthand = false) {
+  function expression(node, scope, deferred, shorthand = false, receiver = null) {
     if (!node) return;
     if (node.type === "ArrowFunctionExpression") {
       arrows.push(node);
-      const inner = { parent: scope, bindings: new Map(), depth: scope.depth + 1, owner: node.body, async: !!node.async, receiver: scope.receiver };
+      const inner = { parent: scope, bindings: new Map(), depth: scope.depth + 1, owner: node.body, async: !!node.async, generator: false, receiver: scope.receiver };
       for (const param of node.params) declare(param, "parameter", inner);
       parameterDefaults(node.params, inner);
       if (node.body.type === "BlockStatement") body(node.body.body, inner);
@@ -114,31 +132,33 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       if (!scope.async) fail("NRS072", scope.depth === 0 ? "Top-level await is not available here; move the await into an async function" : "Await is only valid inside an async function", node);
       if (scope.depth === 0) awaited = true;
     }
+    if (node.type === "YieldExpression" && !scope.generator) fail("NRS072", "yield is only valid inside a generator, written function* name() { ... }", node);
+    if (node.type === "UpdateExpression") return statement(node.statement, scope);
     if (RECEIVERS.has(node.type)) {
       if (!scope.receiver) fail("NRS072", `${node.type === "Super" ? "super" : "this"} is only valid in a class member`, node);
-      if (node.type === "Super" && !scope.receiver.declaration.superClass) fail("NRS072", "super requires a base class", node);
+      if (node.type === "Super" && !scope.receiver.declaration?.superClass) fail("NRS072", "super requires a base class", node);
       classContexts.set(node, scope.receiver);
       return;
     }
     if (node.type === "CallExpression" && node.callee.type === "Super" && (scope.receiver?.member.kind !== "constructor" || scope.receiver.member.static)) fail("NRS072", "super() is only valid in a derived constructor", node);
     if (node.type === "FunctionExpression") {
       // optional name is scoped inside the function expression only, so it can recurse
-      const outer = { parent: scope, bindings: new Map(), depth: scope.depth, owner: scope.owner, async: scope.async, receiver: scope.receiver };
+      const outer = { parent: scope, bindings: new Map(), depth: scope.depth, owner: scope.owner, async: scope.async, generator: scope.generator, receiver: scope.receiver };
       if (node.id) declareName(node.id, "function", outer, node.end, node);
-      block(node.body, outer, true, node.params, !!node.async);
+      block(node.body, outer, true, node.params, node, receiver);
       return;
     }
     if (node.type === "ClassExpression") {
       // optional name is scoped inside the class expression only
-      const inner = { parent: scope, bindings: new Map(), depth: scope.depth, owner: scope.owner, async: scope.async, receiver: scope.receiver };
+      const inner = { parent: scope, bindings: new Map(), depth: scope.depth, owner: scope.owner, async: scope.async, generator: scope.generator, receiver: scope.receiver };
       if (node.id) declareName(node.id, "class", inner, node.end, node);
       classes.push(node);
       expression(node.superClass, scope, false);
       for (const member of node.members) {
         const receiver = { declaration: node, member };
         classContexts.set(member, receiver);
-        if (member.type === "StaticBlock") block(member.body, scope, true, [], false, receiver);
-        else if (member.type === "MethodDefinition") block(member.body, scope, true, member.params, member.async, receiver);
+        if (member.type === "StaticBlock") block(member.body, scope, true, [], {}, receiver);
+        else if (member.type === "MethodDefinition") block(member.body, scope, true, member.params, member, receiver);
         else expression(member.value, { ...scope, receiver, depth: scope.depth + 1, async: false }, !member.static);
       }
       return;
@@ -155,9 +175,17 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
         if (!declaration?.members.some(member => member.key?.name === node.property.name)) fail("NRS073", "Private member is not declared in this class", node.property);
       }
       expression(node.object, scope, deferred);
+      const space = declarations.get(resolved.get(node.object));
+      if (space?.type === "NamespaceDeclaration" && !node.computed && !space.init.properties.some(property => property.key.name === node.property.name)) {
+        fail("NRS078", `Module does not export '${node.property.name}'`, node.property);
+      }
       if (node.computed) expression(node.property, scope, deferred);
     } else if (node.type === "Property") {
-      expression(node.value, scope, deferred, node.shorthand);
+      if (node.computed) expression(node.computed, scope, deferred);
+      // Inside a method `this` is the object it was called on.
+      expression(node.value, scope, deferred, node.shorthand, node.kind ? { declaration: null, member: node, object: scope.object } : null);
+    } else if (node.type === "ObjectExpression") {
+      for (const child of node.properties) expression(child, { ...scope, object: node }, deferred);
     } else {
       for (const child of children(node)) expression(child, scope, deferred);
     }
@@ -166,12 +194,27 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
   function body(nodes, scope) {
     for (const node of nodes) {
       if (node.id && !["ForOfStatement", "ForInStatement", "TypeAliasDeclaration", "InterfaceDeclaration"].includes(node.type)) declare(node.id, node.kind ?? ({ InputDeclaration: "input", StateDeclaration: "state", DerivedDeclaration: "derive", FunctionDeclaration: "function", ClassDeclaration: "class", EnumDeclaration: "const" })[node.type], scope, node.end, node);
+      if (node.exportDefault) scope.defaultExport = scope.bindings.get(node.id.name);
     }
     for (const node of nodes) {
+      if (node.external) {
+        for (const specifier of node.specifiers) {
+          declareName(specifier.local, "external", scope, 0, { exported: node.exported }, false, []);
+          const binding = scope.bindings.get(specifier.local.name);
+          externals.push({ binding, imported: specifier.imported.name, specifier: node.external });
+        }
+        if (!node.specifiers.length) externals.push({ specifier: node.external });
+        continue;
+      }
       if (node.type === "ExportNamedDeclaration" && node.source) {
         const target = modules.get(node.target);
         if (!target) fail("NRS078", "Module re-exports must be linked before analysis", node);
         for (const specifier of node.specifiers) {
+          if (specifier.namespace) {
+            if (scope.bindings.has(specifier.local.name)) fail("NRS073", `Duplicate binding '${specifier.local.name}'`, specifier.local);
+            imports.set(specifier, { binding: declareNamespace(specifier.local, target, scope, node), scope });
+            continue;
+          }
           const source = resolveExport(target, specifier.imported.name);
           if (!source) fail("NRS078", `Module does not export '${specifier.imported.name}'`, specifier.imported);
           if (scope.bindings.has(specifier.local.name) || (scope === root && reservedNames.has(specifier.local.name))) fail("NRS073", `Duplicate binding '${specifier.local.name}'`, specifier.local);
@@ -187,6 +230,10 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       const target = modules.get(node.target);
       if (!target) fail("NRS078", "Module imports must be linked before analysis", node);
       for (const specifier of node.specifiers) {
+        if (specifier.namespace) {
+          imports.set(specifier, { binding: declareNamespace(specifier.local, target, scope, node), scope });
+          continue;
+        }
         const binding = resolveExport(target, specifier.imported.name);
         if (!binding) fail("NRS078", `Module does not export '${specifier.imported.name}'`, specifier.imported);
         if (scope.bindings.has(specifier.local.name) || (scope === root && reservedNames.has(specifier.local.name))) fail("NRS073", `Duplicate binding '${specifier.local.name}'`, specifier.local);
@@ -197,8 +244,8 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
     for (const node of nodes) statement(node, scope);
   }
 
-  function block(node, scope, functionScope = false, params = [], async = false, receiver = functionScope ? null : scope.receiver) {
-    const inner = { parent: scope, bindings: new Map(), depth: scope.depth + Number(functionScope), owner: functionScope ? node : scope.owner, async: functionScope ? async : scope.async, receiver };
+  function block(node, scope, functionScope = false, params = [], flags = {}, receiver = functionScope ? null : scope.receiver) {
+    const inner = { parent: scope, bindings: new Map(), depth: scope.depth + Number(functionScope), owner: functionScope ? node : scope.owner, async: functionScope ? !!flags.async : scope.async, generator: functionScope ? !!flags.generator : scope.generator, receiver };
     for (const param of params) declare(param, "parameter", inner);
     parameterDefaults(params, inner);
     body(node.body, inner);
@@ -241,11 +288,13 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       case "StateDeclaration":
       case "DerivedDeclaration":
       case "VariableDeclaration":
+        if (node.using) disposes = true;
+        if (node.using === "async" && !scope.async) fail("NRS072", "await using is only valid inside an async function", node);
         expression(node.init, scope, node.type === "DerivedDeclaration");
         parameterDefaults([node.id], scope);
         break;
       case "FunctionDeclaration":
-        block(node.body, scope, true, node.params, !!node.async);
+        block(node.body, scope, true, node.params, node);
         break;
       case "ClassDeclaration":
       case "ClassExpression": {
@@ -255,8 +304,8 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
         for (const member of node.members) {
           const receiver = { declaration: node, member };
           classContexts.set(member, receiver);
-          if (member.type === "StaticBlock") block(member.body, scope, true, [], false, receiver);
-          else if (member.type === "MethodDefinition") block(member.body, scope, true, member.params, member.async, receiver);
+          if (member.type === "StaticBlock") block(member.body, scope, true, [], {}, receiver);
+          else if (member.type === "MethodDefinition") block(member.body, scope, true, member.params, member, receiver);
           else expression(member.value, { ...scope, receiver, depth: scope.depth + 1, async: false }, !member.static);
           if (member.kind === "constructor") {
             function construction(node, states, nested = false) {
@@ -296,10 +345,17 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       case "BlockStatement":
         block(node, scope);
         break;
+      case "StatementList":
+        for (const child of node.body) statement(child, scope);
+        break;
       case "ForOfStatement":
       case "ForInStatement": {
+        if (node.await) {
+          if (!scope.async) fail("NRS072", scope.depth === 0 ? "Top-level for await is not available here; move it into an async function" : "for await is only valid inside an async function", node);
+          if (scope.depth === 0) awaited = true;
+        }
         loops.push(node);
-        const inner = { parent: scope, bindings: new Map(), depth: scope.depth, owner: scope.owner, async: scope.async, receiver: scope.receiver };
+        const inner = { parent: scope, bindings: new Map(), depth: scope.depth, owner: scope.owner, async: scope.async, generator: scope.generator, receiver: scope.receiver };
         declare(node.id, node.kind, inner, node.right.end, node);
         expression(node.right, inner, false);
         parameterDefaults([node.id], inner);
@@ -307,8 +363,8 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
         break;
       }
       case "ForStatement": {
-        const inner = { parent: scope, bindings: new Map(), depth: scope.depth, owner: scope.owner, async: scope.async, receiver: scope.receiver };
-        if (node.init?.type === "VariableDeclaration") declare(node.init.id, node.init.kind, inner, node.init.end, node.init);
+        const inner = { parent: scope, bindings: new Map(), depth: scope.depth, owner: scope.owner, async: scope.async, generator: scope.generator, receiver: scope.receiver };
+        for (const child of node.init?.type === "StatementList" ? node.init.body : [node.init]) if (child?.type === "VariableDeclaration") declare(child.id, child.kind, inner, child.end, child);
         if (node.init) statement(node.init, inner);
         expression(node.test, inner, false);
         if (node.update) statement(node.update, inner);
@@ -394,6 +450,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       case "Super":
       case "MetaProperty":
       case "Literal":
+      case "RegExpLiteral":
       case "TemplateElement":
       case "ImportDeclaration":
       case "ExportNamedDeclaration":
@@ -407,7 +464,14 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       case "Program":
         return node.modules ? [...node.modules, ...node.body] : node.body;
       case "BlockStatement":
+      case "StatementList":
         return node.body;
+      case "UpdateExpression":
+        return [node.statement];
+      case "YieldExpression":
+        return node.argument ? [node.argument] : EMPTY_CHILDREN;
+      case "ImportExpression":
+        return [node.argument];
       case "SwitchStatement":
         return [node.discriminant, ...node.cases.flatMap(clause => [clause.test, ...clause.body].filter(Boolean))];
       case "FunctionDeclaration":
@@ -422,7 +486,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       case "StateDeclaration":
       case "DerivedDeclaration":
       case "VariableDeclaration":
-        return [node.init, ...patternExpressions(node.id)];
+        return node.init ? [node.init, ...patternExpressions(node.id)] : EMPTY_CHILDREN;
       case "IfStatement":
         return node.alternate ? [node.test, node.consequent, node.alternate] : [node.test, node.consequent];
       case "TryStatement":
@@ -472,7 +536,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       case "RestElement":
         return [node.argument];
       case "Property":
-        return [node.value];
+        return node.computed ? [node.computed, node.value] : [node.value];
       case "TemplateLiteral":
         return node.expressions;
       default:
@@ -485,8 +549,18 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
     return node;
   }
 
-  function callable(node, seen = new Set()) {
+  // The exported binding `space.name` stands for, when space is an `import * as`.
+  function namespaced(node) {
     node = unwrap(node);
+    if (node?.type !== "MemberExpression" || node.computed) return node;
+    const object = unwrap(node.object);
+    const declaration = object.type === "Identifier" ? declarations.get(resolved.get(object)) : null;
+    if (declaration?.type !== "NamespaceDeclaration") return node;
+    return declaration.init.properties.find(property => property.key.name === node.property.name)?.value ?? node;
+  }
+
+  function callable(node, seen = new Set()) {
+    node = namespaced(node);
     if (node?.type === "Super") return constructorOf(baseOf(classContexts.get(node)?.declaration));
     if (node?.type === "MemberExpression") {
       const member = memberOf(node, seen);
@@ -518,7 +592,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
   const sources = new Map();
   const returns = new Map();
   function classOf(node, seen = new Set()) {
-    node = unwrap(node);
+    node = namespaced(node);
     if (!node || seen.has(node)) return null;
     seen.add(node);
     if (node.type === "ThisExpression") return classContexts.get(node)?.declaration;
@@ -568,8 +642,35 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
     }
     return values;
   }
+  // The object or array literals an expression may evaluate to, as far as they can be followed.
+  function literalsOf(node, type, seen = new Set()) {
+    node = unwrap(node);
+    if (!node || seen.has(node)) return [];
+    seen.add(node);
+    if (node.type === type) return [node];
+    if (node.type === "ThisExpression") return type === "ObjectExpression" ? [classContexts.get(node)?.object].filter(Boolean) : [];
+    if (node.type === "ConditionalExpression") return [node.consequent, node.alternate].flatMap(child => literalsOf(child, type, seen));
+    if (node.type === "LogicalExpression") return [node.left, node.right].flatMap(child => literalsOf(child, type, seen));
+    if (node.type === "CallExpression") { const fn = callable(node.callee); return fn ? returnValues(fn).flatMap(value => literalsOf(value, type, seen)) : []; }
+    if (node.type === "MemberExpression") {
+      // An analysis-made member without a property stands for any element, as does an unknown key.
+      const key = node.computed ? node.property?.value : node.property?.name;
+      const held = [
+        ...literalsOf(node.object, "ObjectExpression", new Set(seen)).flatMap(object => object.properties).filter(property => property.type === "Property" && !property.kind && (key === undefined || property.computed || (property.key.name ?? property.key.value) === key)).map(property => property.value),
+        ...literalsOf(node.object, "ArrayExpression", new Set(seen)).flatMap(array => key === undefined ? array.elements : [array.elements[key]]),
+      ];
+      return held.flatMap(value => literalsOf(value, type, seen));
+    }
+    return node.type === "Identifier" ? (sources.get(resolved.get(node)) ?? []).flatMap(source => literalsOf(source, type, seen)) : [];
+  }
+  const objectsOf = node => literalsOf(node, "ObjectExpression");
   function accessorOf(node, kind) {
     const member = memberOf(node);
+    if (!member) {
+      if (!node.property) return null;
+      const key = node.computed ? node.property.value : node.property.name;
+      return objectsOf(node.object).flatMap(object => object.properties).find(property => property.kind === kind && (key === undefined || property.computed || (property.key.name ?? property.key.value) === key))?.value ?? null;
+    }
     if (!member || !["get", "set"].includes(member.kind)) return null;
     return classContexts.get(member).declaration.members.find(candidate => candidate.static === member.static && candidate.key?.name === member.key.name && candidate.kind === kind);
   }
@@ -634,6 +735,12 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
         const values = call.arguments.some(argument => argument.type === "SpreadElement") || param.type === "RestElement" ? args : [args[index]];
         for (const value of values) parameterSource(param, value);
       });
+      const callee = unwrap(call.callee);
+      if (callee.type === "MemberExpression" && !callee.computed && ["replace", "replaceAll"].includes(callee.property.name)) {
+        // The first thing a replacement function gets is the text that matched.
+        const replacement = callable(call.arguments[1]);
+        if (replacement) parameterSource(replacement.params[0], MATCHED_TEXT);
+      }
       const callback = callbackValues.has(call) ? callable(call.arguments[0]) : null;
       if (callback) {
         callback.params.forEach((param, index) => parameterSource(param, callbackValues.get(call)[index]));
@@ -682,7 +789,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
   }
   // The enum a node names, directly, through an import or through `const alias = Enum`.
   function enumOf(node, seen = new Set()) {
-    node = unwrap(node);
+    node = namespaced(node);
     if (node?.type !== "Identifier") return null;
     let binding = resolved.get(node);
     while (binding?.reexport) binding = binding.reexport;
@@ -714,15 +821,21 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
     }
   }
   for (const assignment of assignments) for (const leaf of assignmentTargets(assignment.left)) {
-    const declaration = leaf.type === "MemberExpression" && enumOf(leaf.object);
+    if (leaf.type !== "MemberExpression") continue;
+    if (declarations.get(resolved.get(unwrap(leaf.object)))?.type === "NamespaceDeclaration") fail("NRS074", "Cannot assign to an imported module's exports", leaf);
+    const declaration = enumOf(leaf.object);
     if (declaration) fail("NRS074", `Cannot assign to a member of enum '${declaration.id.name}'`, leaf);
   }
+  // What a value holds on to. A computed key only names a property.
+  const held = node => node.type === "Property" ? [node.value] : children(node);
   function readOnlyOrigin(node, seen = new Set()) {
     node = unwrap(node);
     if (!node) return null;
     if (seen.has(node)) return null;
     seen.add(node);
     if (node.type === "ThisExpression") {
+      const { object } = classContexts.get(node) ?? {};
+      if (object) return readOnlyOrigin(object, seen);
       for (const receiver of receiverSources.get(classContexts.get(node)?.member) ?? []) {
         const origin = readOnlyOrigin(receiver, new Set(seen));
         if (origin) return origin;
@@ -737,6 +850,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
     if (node.type === "Identifier") {
       const binding = resolved.get(node);
       if (!binding || seen.has(binding)) return null;
+      if (binding.kind === "global" && ["undefined", "NaN", "Infinity"].includes(binding.name)) return null;
       if (binding.kind === "derive" || binding.kind === "input" || binding.kind === "global") return binding;
       seen.add(binding);
       for (const source of sources.get(binding) ?? []) {
@@ -786,7 +900,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       return readOnlyOrigin(node.object, seen);
     }
     else if (["ConditionalExpression", "LogicalExpression", "ArrayExpression", "ObjectExpression", "Property", "SpreadElement", "AwaitExpression"].includes(node.type)) {
-      for (const child of children(node)) {
+      for (const child of held(node)) {
         const origin = readOnlyOrigin(child, new Set(seen));
         if (origin) return origin;
       }
@@ -806,8 +920,11 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
     if (node.type === "CallExpression") {
       const callee = unwrap(node.callee);
       if (callee.type === "MemberExpression" && !callee.computed && ["map", "filter", "slice", "concat"].includes(callee.property.name) && literalKind(callee.object, seen) === "array") return "array";
+      if (callee.type === "MemberExpression" && !callee.computed && TEXT_METHODS.has(callee.property.name) && literalKind(callee.object, seen) === "string") return "string";
     }
     if (node.type === "ArrayExpression") return "array";
+    // With g or y a regular expression remembers where it stopped, so using it twice differs.
+    if (node.type === "RegExpLiteral") return /[gy]/.test(node.flags) ? null : "regexp";
     if (node.type === "TemplateLiteral" || (node.type === "Literal" && typeof node.value === "string")) return "string";
     if (node.type !== "Identifier") return null;
     const binding = resolved.get(node);
@@ -843,7 +960,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       return seen;
     }
     if (["ConditionalExpression", "LogicalExpression", "ArrayExpression", "ObjectExpression", "Property", "SpreadElement", "AwaitExpression"].includes(node.type)) {
-      for (const child of children(node)) origins(child, seen);
+      for (const child of held(node)) origins(child, seen);
       return seen;
     }
     const binding = resolved.get(node);
@@ -903,6 +1020,11 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       return targets;
     }
     const callee = unwrap(call.callee);
+    if (callee.type === "MemberExpression" && !callee.computed && ["replace", "replaceAll"].includes(callee.property.name) && intrinsic(callee)) {
+      const replacement = callable(call.arguments[1]);
+      if (!replacement && literalKind(call.arguments[1]) !== "string") fail("NRS075", "A replacement must be text or a statically known function here", call);
+      return replacement ? [replacement] : [];
+    }
     if (callee.type === "MemberExpression" && !callee.computed && CALLBACK_METHODS.has(callee.property.name) && intrinsic(callee)) {
       const callback = callable(call.arguments[0]);
       if (!callback) fail("NRS075", "Collection callbacks must be statically known functions", call);
@@ -926,6 +1048,15 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       if (!node || SCOPE_LIKE.has(node.type)) return;
       if (node.type === "AwaitExpression") fail("NRS075", "Derived evaluation must remain synchronous", node);
       if (node.type === "ThrowStatement") fail("NRS075", "Derived evaluation cannot explicitly throw", node);
+      if (node.type === "ImportExpression") fail("NRS075", "Derived evaluation cannot load a module", node);
+      if (node.using) fail("NRS075", "Derived evaluation cannot dispose resources", node);
+      // Looping over or spreading a value runs its iterator, and spreading an object its getters.
+      const iterated = node.type === "ForOfStatement" ? node.right : node.type === "SpreadElement" ? node.argument : null;
+      if (iterated) {
+        const objects = objectsOf(iterated).flatMap(object => object.properties).filter(property => property.kind);
+        if (classOf(iterated)?.members.some(member => member.key?.symbol) || objects.some(property => property.computed)) fail("NRS075", "Derived evaluation cannot run a custom iterator", iterated);
+        for (const getter of objects) if (getter.kind === "get" && !visited.has(getter.value)) { visited.add(getter.value); inspect(getter.value.body, getter.value.body); }
+      }
       if (node.type === "Identifier") {
         const target = resolved.get(node);
         if (target?.kind === "derive") dependsOn.add(target);
@@ -946,7 +1077,8 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
         for (const fn of targets) if (!visited.has(fn)) {
           const host = classContexts.get(fn)?.declaration;
           if (host && decoratorExpressions(host).length) fail("NRS075", "Derived evaluation cannot call a member of a decorated class", node.callee);
-          if (fn.async) fail("NRS075", "Derived evaluation cannot invoke async functions", node.callee);
+          if (fn.async) fail("NRS075", "Derived evaluation cannot invoke async functions", node.callee ?? node);
+          if (fn.generator) fail("NRS075", "Derived evaluation cannot run a generator", node.callee ?? node);
           visited.add(fn);
           for (const value of fn.params.flatMap(patternExpressions)) inspect(value, fn.body);
           inspect(fn.body, fn.body);
@@ -978,7 +1110,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       return;
     }
     if (owner) active.set(owner, node.start);
-    if (node.type === "BlockStatement" && !owner) {
+    if (["BlockStatement", "StatementList"].includes(node.type) && !owner) {
       for (const child of node.body) initialized(child, child.start, seen, active);
       return;
     }
@@ -1021,7 +1153,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
   for (const module of [...(program.modules ?? []), program]) {
     for (const node of module.body) initialized(node, node.start);
   }
-  const analysis = { bindings, references, root, imports, arrows, resolved, declarations, classes, classContexts, classOf, memberOf, constructorOf, baseOf, enumOf, constantOf, isStaticReceiver, topLevelAwait: awaited };
+  const analysis = { bindings, references, root, imports, arrows, resolved, declarations, classes, classContexts, classOf, memberOf, constructorOf, baseOf, enumOf, constantOf, namespaced, externals, disposes, isStaticReceiver, topLevelAwait: awaited };
   checkTypes(program, analysis, { strictTypes, taintSources, taintExportedParams });
   return analysis;
 }

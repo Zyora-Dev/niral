@@ -26,6 +26,45 @@ return value;
 };
 `;
 
+// Emitted once when a program uses `using`: collects what a block must dispose and
+// disposes it in reverse, keeping the first error and noting any it suppressed.
+export const disposer = name => `const ${name} = () => {
+for (const key of ["dispose", "asyncDispose"]) if (!Symbol[key]) Object.defineProperty(Symbol, key, { value: Symbol.for("Symbol." + key) });
+const entries = [];
+let failed = false;
+let failure;
+const fail = error => { failure = failed ? Object.assign(new Error("An error was suppressed during disposal"), { name: "SuppressedError", error, suppressed: failure }) : error; failed = true; };
+return {
+use(value, async) {
+if (value === null || value === undefined) return value;
+const dispose = async && value[Symbol.asyncDispose] || value[Symbol.dispose];
+if (typeof dispose !== "function") throw new TypeError("using needs a value with a [Symbol.dispose]() method");
+entries.push([value, dispose]);
+return value;
+},
+fail,
+end() { while (entries.length) { const [value, dispose] = entries.pop(); try { dispose.call(value); } catch (error) { fail(error); } } if (failed) throw failure; },
+async endAsync() { while (entries.length) { const [value, dispose] = entries.pop(); try { await dispose.call(value); } catch (error) { fail(error); } } if (failed) throw failure; },
+};
+};
+`;
+
+// What wraps the statements of a block that uses `using`.
+export const disposing = (body, name) => {
+  if (!body.some(node => node.using)) return ["", ""];
+  const end = body.some(node => node.using === "async") ? `await ${name}.endAsync()` : `${name}.end()`;
+  return [`const ${name} = ${name}r(); try {`, `} catch (__error) { ${name}.fail(__error); } finally { ${end}; }`];
+};
+
+// The import statements for names that come from npm packages and JavaScript files.
+export function externalImports(externals, nameOf) {
+  return externals.map(({ binding, imported, specifier }) => {
+    const from = JSON.stringify(specifier);
+    if (!binding) return `import ${from};`;
+    return imported === "*" ? `import * as ${nameOf(binding)} from ${from};` : `import { ${imported} as ${nameOf(binding)} } from ${from};`;
+  });
+}
+
 function createRuntime() {
   let revision = 0;
   return {
@@ -157,6 +196,16 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
   function joined(nodes, separator = ", ") {
     nodes.forEach((node, index) => { if (index) write(separator); emit(node); });
   }
+  // An object holding everything a module exports, for `import * as name`.
+  function namespace(binding) {
+    const { properties } = analysis.declarations.get(binding).init;
+    write(`const ${identifier(binding)} = Object.freeze({ ${properties.map(({ key, value }) => `${JSON.stringify(key.name)}: ${identifier(references.get(value))}`).join(", ")} });`);
+  }
+  function template(quasis, expressions, node) {
+    write("`", node);
+    quasis.forEach((quasi, index) => { write(quasi.value.raw, quasi); if (!quasi.tail) { write("${"); emit(expressions[index]); write("}"); } });
+    write("`");
+  }
   function emit(node, terminate = true) {
     if (!node) return;
     switch (node.type) {
@@ -170,6 +219,8 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
       case "Literal": write(typeof node.value === "number" ? `(${String(node.value)})` : typeof node.value === "bigint" ? `(${String(node.value)}n)` : JSON.stringify(node.value), node); break;
       case "Program": joined(node.body, "\n"); break;
       case "ImportDeclaration":
+        node.specifiers.filter(specifier => specifier.namespace && !node.external).forEach(specifier => namespace(analysis.imports.get(specifier).binding));
+        break;
       case "TypeAliasDeclaration":
       case "InterfaceDeclaration": break;
       case "EnumDeclaration":
@@ -182,8 +233,9 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
         ).join(", ")}});`);
         break;
       case "ExportNamedDeclaration":
-        node.specifiers.forEach((specifier, index) => {
+        if (!node.external) node.specifiers.forEach((specifier, index) => {
           if (index) write("\n");
+          if (specifier.namespace) return namespace(analysis.imports.get(specifier).binding);
           const local = analysis.bindings.find(binding => binding.id === specifier.local);
           write(`const ${identifier(local)} = ${identifier(analysis.imports.get(specifier).binding)};`);
         });
@@ -200,11 +252,20 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
         emit(node.init); write(cheap.has(node) ? ") };" : "));"); break;
       }
       case "VariableDeclaration":
-        write(node.kind + " ", node); emit(node.id); write(" = "); emit(node.init); if (terminate) write(";"); break;
+        write(node.kind + " ", node); emit(node.id);
+        if (node.init) { write(node.using ? " = __disposal.use(" : " = "); emit(node.init); }
+        if (node.using) write(node.using === "async" ? ", true)" : ")");
+        if (terminate) write(";"); break;
+      case "StatementList":
+        if (node.body[0].type === "VariableDeclaration") {
+          write(node.body[0].kind + " ", node);
+          node.body.forEach((child, index) => { if (index) write(", "); emit(child.id); write(" = "); emit(child.init); });
+        } else node.body.forEach((child, index) => { if (index) write(", "); emit(child, false); });
+        if (terminate) write(";"); break;
       case "FunctionDeclaration":
-        write(node.async ? "async function " : "function ", node); emit(node.id); write("("); joined(node.params); write(") "); emit(node.body); break;
+        write((node.async ? "async " : "") + (node.generator ? "function* " : "function "), node); emit(node.id); write("("); joined(node.params); write(") "); emit(node.body); break;
       case "FunctionExpression":
-        write("(" + (node.async ? "async function" : "function"), node);
+        write("(" + (node.async ? "async " : "") + (node.generator ? "function*" : "function"), node);
         if (node.id) { write(" "); emit(node.id); }
         write("("); joined(node.params); write(") "); emit(node.body); write(")"); break;
       case "ClassDeclaration":
@@ -231,10 +292,10 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
         break;
       }
       case "MethodDefinition":
-        write((node.static ? "static " : "") + (node.async ? "async " : "") + (["get", "set"].includes(node.kind) ? node.kind + " " : "") + (node.key.name.startsWith("#") ? node.key.name : JSON.stringify(node.key.name)), node);
+        write((node.static ? "static " : "") + (node.async ? "async " : "") + (["get", "set"].includes(node.kind) ? node.kind + " " : "") + (node.generator ? "*" : "") + (node.key.symbol || node.key.name.startsWith("#") ? node.key.name : JSON.stringify(node.key.name)), node);
         write("("); joined(node.params); write(") "); emit(node.body); break;
       case "PropertyDefinition":
-        write((node.static ? "static " : "") + (node.key.name.startsWith("#") ? node.key.name : JSON.stringify(node.key.name)), node);
+        write((node.static ? "static " : "") + (node.key.symbol || node.key.name.startsWith("#") ? node.key.name : JSON.stringify(node.key.name)), node);
         if (node.value) { write(" = "); emit(node.value); } write(";"); break;
       case "ThisExpression": write("this", node); break;
       case "StaticBlock": write("static ", node); emit(node.body); break;
@@ -244,10 +305,13 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
         if (node.body.type === "BlockStatement") emit(node.body);
         else { write("("); emit(node.body); write(")"); }
         write(")"); break;
-      case "BlockStatement": write("{\n", node); joined(node.body, "\n"); write("\n}"); break;
+      case "BlockStatement": {
+        const [open, close] = disposing(node.body, "__disposal");
+        write("{\n" + open, node); joined(node.body, "\n"); write("\n" + close + "}"); break;
+      }
       case "ForOfStatement":
       case "ForInStatement":
-        write(`for (${node.kind} `, node); emit(node.id); write(node.type === "ForInStatement" ? " in " : " of "); emit(node.right); write(") "); emit(node.body); break;
+        write(`for ${node.await ? "await " : ""}(${node.kind} `, node); emit(node.id); write(node.type === "ForInStatement" ? " in " : " of "); emit(node.right); write(") "); emit(node.body); break;
       case "ForStatement":
         write("for (", node); emit(node.init, false); write("; "); emit(node.test); write("; "); emit(node.update, false); write(") "); emit(node.body); break;
       case "WhileStatement":
@@ -282,6 +346,7 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
         write("catch", node); if (node.param) { write(" ("); emit(node.param); write(")"); } write(" "); emit(node.body); break;
       case "AssignmentStatement": {
         const binding = references.get(node.left);
+        if (node.operator === "delete") { write("delete ", node); emit(node.left); if (terminate) write(";"); break; }
         if (binding?.kind === "state") {
           write(identifier(binding) + ".set(", node);
           if (node.operator !== "=") write((node.update ? "+" : "") + identifier(binding) + ".get() " + node.operator.slice(0, -1) + " (");
@@ -311,6 +376,11 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
         break;
       case "CallExpression": {
         // An inlined `a.b` in callee position would otherwise gain `a` as its receiver.
+        if (node.template) {
+          emit(node.callee);
+          template(node.template.quasis, node.arguments.slice(1));
+          break;
+        }
         const indirect = node.callee.type === "Identifier" && inlined.has(references.get(node.callee));
         if (indirect) write("(0, ");
         emit(node.callee);
@@ -327,15 +397,34 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
       case "ObjectPattern": write("{", node); joined(node.properties); write("}"); break;
       case "Property": {
         const key = JSON.stringify(node.key.name ?? node.key.value);
-        write((node.shorthand ? `[${key}]` : key) + ": ", node.key); emit(node.value); break;
+        const { value } = node;
+        if (node.kind) write((["get", "set"].includes(node.kind) ? node.kind + " " : "") + (value.async ? "async " : "") + (value.generator ? "*" : ""), node.key);
+        if (node.computed) { write("["); emit(node.computed); write("]"); }
+        else write(node.shorthand ? `[${key}]` : key, node.key);
+        if (node.kind) { write("("); joined(value.params); write(") "); emit(value.body); }
+        else { write(": "); emit(value); }
+        break;
       }
       case "AssignmentPattern": emit(node.left); write(" = "); emit(node.right); break;
       case "RestElement":
       case "SpreadElement": write("...", node); emit(node.argument); break;
-      case "TemplateLiteral":
-        write("`", node);
-        node.quasis.forEach((quasi, index) => { write(quasi.value.raw, quasi); if (!quasi.tail) { write("${"); emit(node.expressions[index]); write("}"); } });
-        write("`"); break;
+      case "TemplateLiteral": template(node.quasis, node.expressions, node); break;
+      case "RegExpLiteral": write(`/${node.pattern}/${node.flags}`, node); break;
+      case "YieldExpression":
+        write(node.delegate ? "(yield* " : "(yield", node);
+        if (node.argument) { if (!node.delegate) write(" "); emit(node.argument); }
+        write(")"); break;
+      case "ImportExpression":
+        write("import(", node);
+        if (node.external) write(JSON.stringify(node.external)); else emit(node.argument);
+        write(")"); break;
+      case "UpdateExpression": {
+        const { left } = node.statement;
+        const binding = references.get(left);
+        if (binding?.kind !== "state") { write("(" + (node.prefix ? node.operator : ""), node); emit(left); write((node.prefix ? "" : node.operator) + ")"); break; }
+        const cell = identifier(binding);
+        write(`((__value) => (${cell}.set(__value ${node.operator[0]} 1), ${node.prefix ? `${cell}.get()` : "__value"}))(+${cell}.get())`, node); break;
+      }
       default: throw new TypeError(`Unsupported NiralScript node '${node.type}'`);
     }
   }
@@ -344,6 +433,8 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
   if (kinds.has("state") || kinds.has("input")) members.push("signal");
   if (analysis.bindings.some(binding => binding.kind === "derive" && !cheap.has(analysis.declarations.get(binding)))) members.push("derived");
   const hasInputs = kinds.has("input");
+  for (const line of externalImports(analysis.externals, identifier)) write(line + "\n");
+  if (analysis.disposes) write(disposer("__disposalr"));
   if (members.length) write(`const __createRuntime = () => { let revision = 0; return {\n${members.map(name => RUNTIME[name].toString()).join(",\n")}\n}; };\n`);
   if (analysis.classes.some(node => decoratorExpressions(node).length)) write(DECORATE);
   write(`export ${analysis.topLevelAwait ? "async " : ""}function createInstance(__inputs = {}, __globals = {}, __runtime = ${members.length ? "__createRuntime()" : "null"}) {\n`);
@@ -351,7 +442,9 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
   for (const module of program.modules ?? []) { emit(module); write("\n"); }
   emit(program);
   write("\nconst values = Object.create(null);\nObject.defineProperties(values, {\n");
-  const exposed = [...analysis.root.bindings];
+  const exposed = [...analysis.root.bindings].filter(([, binding]) => binding.kind !== "external");
+  const { defaultExport } = analysis.root;
+  if (defaultExport && defaultExport.name !== "default") exposed.push(["default", defaultExport]);
   exposed.forEach(([name, binding], index) => {
     if (index) write(",\n");
     if (["function", "class", "const"].includes(binding.kind)) {

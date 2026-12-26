@@ -95,7 +95,7 @@ export function compileClient(source, options = {}) {
     if (external) ast.script = { ...ast.script, external };
     try {
       const rpcNames = ast.server ? collectServerExports(ast.server.code, ast.server.attrs?.lang ?? "js").filter(name => name !== "load") : [];
-      niralScript = compileNiralScript(external?.source ?? ast.script.code, external?.filename ?? filename, { ...options, sourceFile: external?.filename ?? options.sourceFile, globals: rpcNames, reserved: rpcNames });
+      niralScript = compileNiralScript(external?.source ?? ast.script.code, external?.filename ?? filename, { ...options, sourceFile: external?.filename ?? options.sourceFile, componentFile: options.sourceFile ?? filename, globals: rpcNames, reserved: rpcNames });
     } catch (error) {
       if (!(error instanceof NiralError)) throw error;
       if (external || error.filename !== filename) throw error;
@@ -118,7 +118,7 @@ export function compileClient(source, options = {}) {
   const roots = genNodes(ast.template, ctx);
 
   const { imports, rest: scriptRest } = niralScript
-    ? { imports: [], rest: niralScript.code }
+    ? { imports: niralScript.imports, rest: niralScript.code }
     : ast.script
     ? hoistImports(ast.script.code)
     : { imports: [], rest: "" };

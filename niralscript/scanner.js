@@ -62,32 +62,69 @@ export class Scanner {
   }
 }
 
+const WORD = /[\w$]+/y;
+const REGEXP_FLAGS = /[A-Za-z]*/y;
+// Words an expression follows, so a "/" after one opens a regular expression.
+const BEFORE_EXPRESSION = new Set("return typeof instanceof in of new delete throw case do else await yield".split(" "));
+
+// Reads the regular expression literal whose opening "/" is at the scanner.
+export function readRegExp(scanner) {
+  const start = scanner.pos;
+  let inClass = false;
+  scanner.pos++;
+  for (;; scanner.pos++) {
+    const char = scanner.peek();
+    if (char === undefined || /[\n\r\u2028\u2029]/.test(char)) scanner.error("NRS071", "Regular expression is never closed", { start });
+    if (char === "\\") scanner.pos++;
+    else if (char === "[") inClass = true;
+    else if (char === "]") inClass = false;
+    else if (char === "/" && !inClass) break;
+  }
+  const pattern = scanner.src.slice(start + 1, scanner.pos++);
+  const flags = scanner.read(REGEXP_FLAGS);
+  try { new RegExp(pattern, flags); }
+  catch (error) { scanner.error("NRS071", error.message.replace(/^Invalid regular expression: /, "Invalid regular expression "), { start, end: scanner.pos }); }
+  return { pattern, flags };
+}
+
+// Moves past one token or comment and returns what it was, given the token before
+// it: only that tells a division from a regular expression.
+function skipToken(scanner, previous) {
+  const char = scanner.peek();
+  if (char === '"' || char === "'") { skipString(scanner, char); return "value"; }
+  if (char === "`") { skipTemplate(scanner); return "value"; }
+  if (scanner.startsWith("//")) {
+    while (!scanner.eof() && scanner.peek() !== "\n" && !(scanner.peek() === "\r" && scanner.src[scanner.pos + 1] !== "\n")) scanner.pos++;
+    return previous;
+  }
+  if (scanner.startsWith("/*")) { skipBlockComment(scanner); return previous; }
+  if (char === "/" && (/^[^\w$)\]}.]$/.test(previous) || previous === "" || BEFORE_EXPRESSION.has(previous))) { readRegExp(scanner); return "value"; }
+  const word = scanner.read(WORD);
+  if (word) return word;
+  // `i++ / 2` divides, though "+" alone comes before an operand.
+  if (scanner.eat("++") || scanner.eat("--")) return "value";
+  scanner.pos++;
+  return /\s/.test(char) ? previous : char;
+}
+
 export function readExpressionStatement(scanner, stopAtBlock = false) {
   const start = scanner.pos;
   const closers = [];
+  let previous = "";
   while (!scanner.eof()) {
     const char = scanner.peek();
-    if (stopAtBlock && closers.length === 0 && char === "}") break;
-    if (closers.length === 0 && (char === ";" || char === "\n" || char === "\r")) break;
-    if (char === '"' || char === "'") skipString(scanner, char);
-    else if (char === "`") skipTemplate(scanner);
-    else if (scanner.startsWith("//")) {
-      while (!scanner.eof() && scanner.peek() !== "\n" && !(scanner.peek() === "\r" && scanner.src[scanner.pos + 1] !== "\n")) scanner.pos++;
-    } else if (scanner.startsWith("/*")) {
-      const commentStart = scanner.pos;
-      skipBlockComment(scanner);
-      if (closers.length === 0 && /[\r\n]/.test(scanner.src.slice(commentStart, scanner.pos))) break;
-    }
-    else if (["(", "[", "{"].includes(char)) {
-      closers.push({ close: { "(": ")", "[": "]", "{": "}" }[char], start: scanner.pos });
-      scanner.pos++;
-    } else if (")]}".includes(char)) {
+    if (closers.length === 0 && (char === ";" || char === "\n" || char === "\r" || stopAtBlock && char === "}")) break;
+    if ("([{".includes(char)) closers.push({ close: { "(": ")", "[": "]", "{": "}" }[char], start: scanner.pos });
+    else if (")]}".includes(char)) {
       if (closers.at(-1)?.close !== char) {
         scanner.error("NRS070", `Unexpected '${char}' in NiralScript expression`);
       }
       closers.pop();
-      scanner.pos++;
-    } else scanner.pos++;
+    }
+    const tokenStart = scanner.pos;
+    const comment = scanner.startsWith("/*");
+    previous = skipToken(scanner, previous);
+    if (comment && closers.length === 0 && /[\r\n]/.test(scanner.src.slice(tokenStart, scanner.pos))) break;
   }
   if (closers.length) {
     scanner.error("NRS070", `Expected '${closers.at(-1).close}' in NiralScript expression`, {
@@ -124,17 +161,12 @@ function skipTemplate(scanner) {
     } else if (char === "$" && scanner.peek(1) === "{") {
       scanner.pos += 2;
       let depth = 1;
+      let previous = "";
       while (!scanner.eof() && depth > 0) {
         const inner = scanner.peek();
-        if (inner === '"' || inner === "'") skipString(scanner, inner);
-        else if (inner === "`") skipTemplate(scanner);
-        else if (scanner.startsWith("//")) scanner.readUntil("\n");
-        else if (scanner.startsWith("/*")) skipBlockComment(scanner);
-        else {
-          if (inner === "{") depth++;
-          else if (inner === "}") depth--;
-          scanner.pos++;
-        }
+        if (inner === "{") depth++;
+        else if (inner === "}") depth--;
+        previous = skipToken(scanner, previous);
       }
     } else scanner.pos++;
   }

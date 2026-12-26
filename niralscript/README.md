@@ -118,13 +118,14 @@ The second example requires an existing `dist` directory and a host-provided
 | Area | Implemented capabilities |
 | --- | --- |
 | Reactive declarations | Top-level `input`, `state`, `derive`; readonly inputs and derived bindings; immediate state reads. |
-| Operators and literals | Arithmetic (`+ - * / %`), exponent `**` (right-associative), bitwise/shift (`& \| ^ ~ << >> >>>`), logical (`&& \|\| ??`), strict equality/relational, and their compound assignments (`**= &= \|= ^= <<= >>= >>>=`). Numeric literals include decimals, hexadecimal (`0xFF`), binary (`0b1010`), octal (`0o17`), digit separators (`1_000_000`) and `bigint` literals (`123n`). Loose equality (`== !=`), regex literals and legacy leading-zero numbers remain unsupported. |
-| Functions and control flow | Named/anonymous functions, arrows, defaults/rest, spread, destructuring, conditionals, for/of/in, while, do...while, labeled loops with break/continue, and `switch` with fallthrough and one scope per case. |
-| Async and errors | Async functions/arrows, await, throw, try/catch/finally; top-level await in standalone modules. |
+| Operators and literals | Arithmetic (`+ - * / %`), exponent `**` (right-associative), bitwise/shift (`& \| ^ ~ << >> >>>`), logical (`&& \|\| ??`), strict equality/relational, and their compound assignments (`**= &= \|= ^= <<= >>= >>>=`). Numeric literals include decimals, hexadecimal (`0xFF`), binary (`0b1010`), octal (`0o17`), digit separators (`1_000_000`) and `bigint` literals (`123n`). Regular expression literals, `in`, `count++` as a value, tagged templates and logical assignment (`&&= \|\|= ??=`). Loose equality (`== !=`) and legacy leading-zero numbers remain unsupported. |
+| Objects | Methods, accessors, computed keys, spread, `delete` of optional properties. |
+| Functions and control flow | Named/anonymous functions, generators, arrows, defaults/rest, spread, destructuring, conditionals, for/of/in, while, do...while, labeled loops with break/continue, and `switch` with fallthrough and one scope per case. Bodies may be one unbraced statement; a typed `let` without a value must be assigned before it is read. |
+| Async and errors | Async functions/arrows, await, `for await`, async generators, throw, try/catch/finally, `using`/`await using`; top-level await in standalone modules. |
 | Structural type checking | A structural-subtyping checker over primitives, literals, unions, records, arrays, promises, aliases, interfaces, casts and signatures, with generics whose constraints are enforced (not just parsed) plus defaults and recursive types. Control-flow narrowing covers `typeof`, `===`/`!==` against literal/`null`/`undefined`, truthiness, `!`, `&&`/`||`, member access, enum members and `switch` cases; a `switch` that covers every value needs no `default`. Static checking stays gradual by default and strict under `--strict`. |
 | Enums | String and number members, auto-numbering, negative values, frozen at runtime; the name and each member (`Color.Red`) are also types. Exportable. |
 | Classes | Typed constructors, generic inheritance, private members, accessors, static blocks, class expressions and a documented decorator subset. |
-| Modules | Named exports, explicit relative `.nrs` imports, type-only imports, isolated module scopes and original-source diagnostics. |
+| Modules | Named, default and namespace imports and exports, `export *`, type-only imports, npm and JavaScript imports, `import()`, isolated module scopes and original-source diagnostics. |
 | Runtime contracts | Explicit `contract<Type>(value)` expressions emit validators for supported finite-data types. |
 | Output | Standalone ESM, version-3 source maps and embedded reactive primitives. |
 
