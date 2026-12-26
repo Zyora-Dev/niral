@@ -1,0 +1,7 @@
+.gitignore
+.vscodeignore
+**/*.map
+**/.DS_Store
+*.vsix
+# the Niral DI extension, packaged on its own from src/
+src/**
