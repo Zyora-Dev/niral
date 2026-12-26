@@ -70,7 +70,7 @@ const KEYWORDS = {
   async: "An asynchronous function returning a promise.",
   await: "Wait for a promise inside an async function, or at the top level of a module, where it makes createInstance asynchronous.",
   import: "Import named exports from an explicit relative .nrs path.",
-  export: "Export a constant, function, class or type alias.",
+  export: "Export a constant, function, class, enum or type alias.",
   type: "A compile-time type alias, optionally generic; import it with import type.",
   contract: "contract<Type>(value) validates and copies data without coercion. Returns Type or throws NRS081 with path and expected fields. Ordinary annotations remain erased.",
   return: "Return a value from the current function.",
@@ -78,7 +78,11 @@ const KEYWORDS = {
   else: "The alternative branch of an if statement.",
   for: "Iterate with for-of or for (let index = 0; index < count; index++) { ... }.",
   while: "Repeat a braced body while its condition is true.",
-  break: "Exit the nearest loop, running intervening finally blocks.",
+  switch: "Run the case matching a value. Each case is its own scope and runs on into the next unless it ends in break, return, throw or continue.",
+  case: "A value to match in a switch. Duplicate constant cases are rejected.",
+  default: "Runs when no case matches. Not needed when the cases cover every value of the type.",
+  enum: "A frozen set of named string or number values. Its name is also a type, and so is each member.",
+  break: "Exit the nearest loop or switch, running intervening finally blocks.",
   continue: "Start the next loop iteration, running finally blocks and the for update.",
   try: "Execute a block with catch and/or finally handling.",
   catch: "Handle a thrown value.",
@@ -124,7 +128,7 @@ function signature(program, analysis, binding) {
   if (declaration?.type === "ClassDeclaration") return program.source.slice(head(declaration), declaration.members[0]?.start ?? declaration.end - 1).trim().replace(/\s*\{$/, "");
   if (declaration?.type === "MethodDefinition") return program.source.slice(head(declaration), declaration.body.start).trim();
   if (declaration?.type === "PropertyDefinition") return program.source.slice(head(declaration), declaration.end).trim();
-  if (binding.kind === "type") return program.source.slice(declaration.start, declaration.end).trim();
+  if (binding.kind === "type" || declaration?.type === "EnumDeclaration") return program.source.slice(declaration.start, declaration.end).trim();
   if (["FunctionDeclaration", "FunctionExpression"].includes(declaration?.type)) return program.source.slice(declaration.start, declaration.body.start).trim();
   const annotation = binding.id.typeAnnotation;
   const label = program.source.slice(binding.id.start, annotation?.end ?? binding.id.end);
@@ -175,6 +179,9 @@ export function nrsCompletions(text, offset, filename, options = {}) {
         for (const member of declaration.members) if (member.key && member.static === isStatic && member.kind !== "constructor" && (!member.key.name.startsWith("#") || prefix[1] === "this" && analysis.classContexts.get(receiver)?.declaration === declaration)) {
           if (!members.has(member.key.name)) members.set(member.key.name, { label: member.key.name, kind: member.type === "MethodDefinition" ? 2 : 5, detail: signature(program, analysis, { declaration: member }) });
         }
+      }
+      for (const member of (receiver && analysis.enumOf(receiver))?.members ?? []) {
+        members.set(member.key.name, { label: member.key.name, kind: 20, detail: program.source.slice(member.start, member.end) });
       }
       if (members.size) return [...members.values()];
     }

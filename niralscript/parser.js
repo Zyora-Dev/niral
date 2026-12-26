@@ -89,6 +89,18 @@ export class StatementParser {
     return { type: "BlockStatement", body, start, end: scanner.pos };
   }
 
+  // A function or static block starts afresh: `break`, `continue` and labels
+  // never reach a loop or switch outside it.
+  isolated(parse) {
+    const { loopDepth, switchDepth, labels } = this;
+    this.loopDepth = 0;
+    this.switchDepth = 0;
+    this.labels = [];
+    const result = parse();
+    Object.assign(this, { loopDepth, switchDepth, labels });
+    return result;
+  }
+
   // Shared tail of `function f(...)` declarations and `function (...)` expressions.
   functionRest(start, depth, id, async, type) {
     const scanner = this.scanner;
@@ -115,15 +127,7 @@ export class StatementParser {
       else for (const item of pattern.elements ?? pattern.properties) collectNames(item?.value ?? item);
     }
     params.forEach(collectNames);
-    const outerLoopDepth = this.loopDepth;
-    const outerLabels = this.labels;
-    this.loopDepth = 0;
-    // `break` is legal in a switch, `continue` is not, so the two are counted apart.
-    this.switchDepth = 0;
-    this.labels = [];
-    const body = this.block(depth + 1, parameterNames);
-    this.loopDepth = outerLoopDepth;
-    this.labels = outerLabels;
+    const body = this.isolated(() => this.block(depth + 1, parameterNames));
     return { type, ...(async ? { async: true } : {}), ...(returnType ? { returnType } : {}), ...(typeParameters ? { typeParameters } : {}), id, params, body, start, end: body.end };
   }
 
@@ -181,13 +185,7 @@ export class StatementParser {
         if (parser.peek().kind === "{") {
           if (decorators.length) parser.error("Static initialization blocks cannot be decorated", memberStart);
           scanner.pos = parser.peek().start;
-          const outerLoopDepth = this.loopDepth;
-          const outerLabels = this.labels;
-          this.loopDepth = 0;
-          this.labels = [];
-          const body = this.block(depth + 1);
-          this.loopDepth = outerLoopDepth;
-          this.labels = outerLabels;
+          const body = this.isolated(() => this.block(depth + 1));
           members.push({ type: "StaticBlock", static: true, body, start: memberStart, end: body.end });
           parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
           continue;
@@ -225,13 +223,7 @@ export class StatementParser {
         const returnType = parser.annotation();
         if (kind === "constructor" && returnType) parser.error("Constructors cannot declare a return type", returnType.start);
         scanner.pos = parser.peek().start;
-        const outerLoopDepth = this.loopDepth;
-        const outerLabels = this.labels;
-        this.loopDepth = 0;
-        this.labels = [];
-        const body = this.block(depth + 1, new Set(params.flatMap(patternBindings).map(binding => binding.id.name)));
-        this.loopDepth = outerLoopDepth;
-        this.labels = outerLabels;
+        const body = this.isolated(() => this.block(depth + 1, new Set(params.flatMap(patternBindings).map(binding => binding.id.name))));
         members.push({ type: "MethodDefinition", key: memberKey, static: isStatic, kind, async, params, returnType, typeParameters: methodTypes, ...(decorators.length ? { decorators } : {}), body, start: memberStart, end: body.end });
         parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
       } else {
@@ -372,10 +364,10 @@ export class StatementParser {
       }
       const declarationStart = scanner.pos;
       const declarationKind = scanner.read(IDENTIFIER);
-      if (!["const", "function", "async", "type", "interface", "class"].includes(declarationKind)) scanner.error("NRS078", "Only constants, functions, classes and types can be exported", { start });
+      if (!["const", "function", "async", "type", "interface", "class", "enum"].includes(declarationKind)) scanner.error("NRS078", "Only constants, functions, classes, enums and types can be exported", { start });
       scanner.pos = declarationStart;
       const declaration = this.statement(topLevel, depth, names);
-      if (!["VariableDeclaration", "FunctionDeclaration", "TypeAliasDeclaration", "InterfaceDeclaration", "ClassDeclaration"].includes(declaration.type)) scanner.error("NRS078", "Only constants, functions, classes and types can be exported", { start });
+      if (!["VariableDeclaration", "FunctionDeclaration", "TypeAliasDeclaration", "InterfaceDeclaration", "ClassDeclaration", "EnumDeclaration"].includes(declaration.type)) scanner.error("NRS078", "Only constants, functions, classes, enums and types can be exported", { start });
       return { ...declaration, exported: true, start };
     }
     if (kind === "class") return this.classDeclaration(start, depth, names);
@@ -424,10 +416,13 @@ export class StatementParser {
           this.trivia();
           const valueStart = scanner.pos;
           const parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
-          const expression = parser.expression();
+          let expression = parser.expression();
           // The tokenizer reads ahead, so its position is past the literal.
           // The node's own end is where the value actually stops.
           scanner.pos = expression.end;
+          if (expression.type === "UnaryExpression" && expression.operator === "-" && typeof expression.argument.value === "number") {
+            expression = { type: "Literal", value: -expression.argument.value, start: expression.start, end: expression.end };
+          }
           // Only literals, so the value is known at compile time and the member
           // can be both a value and a type.
           if (expression.type !== "Literal" || !["string", "number"].includes(typeof expression.value)) {
@@ -668,11 +663,8 @@ export class StatementParser {
 
       const cases = [];
       let seenDefault = false;
-      this.switchDepth += 1;
-      try {
-      // Every case of a switch shares one scope, so a `let` in one case is
-      // visible to the next. One set of names, not one per case.
-      const caseNames = new Set(names);
+      // `break` is legal in a switch, `continue` is not, so the two are counted apart.
+      this.switchDepth++;
       for (;;) {
         this.trivia();
         if (scanner.eat("}")) break;
@@ -682,30 +674,11 @@ export class StatementParser {
         const word = scanner.read(IDENTIFIER);
         let test = null;
         if (word === "case") {
-          const testStart = scanner.pos;
-          // The test runs to its own colon. Brackets and strings are tracked
-          // so a colon inside `case obj.k:` or `case ":"` is not mistaken for
-          // the one that ends the label.
-          let depthInTest = 0;
-          while (!scanner.eof()) {
-            const char = scanner.peek();
-            if (char === '"' || char === "'" || char === "`") {
-              // Skip the whole literal so a colon inside it is not read as the
-              // one that ends the label, then carry on looking for that colon.
-              scanner.pos += 1;
-              while (!scanner.eof() && scanner.peek() !== char) scanner.pos += scanner.peek() === "\\" ? 2 : 1;
-              scanner.pos += 1;
-              continue;
-            }
-            if ("([{".includes(char)) depthInTest += 1;
-            else if (")]}".includes(char)) depthInTest -= 1;
-            else if (char === ":" && depthInTest === 0) break;
-            else if ((char === "\n" || char === "\r") && depthInTest === 0) break;
-            scanner.pos += 1;
-          }
-          if (scanner.pos === testStart) scanner.error("NRS072", "Case needs a value to match", { start: caseStart });
-          test = parseExpression(scanner.src, scanner.filename, testStart, scanner.pos);
-          scanner.expect(":", "NRS072", "Expected ':' after a case test");
+          const parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
+          if (parser.peek().kind === ":") scanner.error("NRS072", "Case needs a value to match", { start: caseStart });
+          test = parser.expression();
+          parser.expect(":");
+          scanner.pos = parser.scanner.pos;
         } else if (word === "default") {
           // Two defaults is a typo the runtime would silently ignore, so it
           // is rejected here where the author can still see both.
@@ -717,9 +690,11 @@ export class StatementParser {
           scanner.error("NRS072", "Expected 'case' or 'default' inside a switch", { start: caseStart });
         }
 
-        // Statements up to the next case, default or the closing brace. A
-        // case body is a sequence, not a block, so `case 1: return x` works
-        // without braces the way it does everywhere else.
+        // Statements up to the next case, default or the closing brace, so
+        // `case 1: return x` needs no braces. Each clause is its own scope:
+        // JavaScript shares one, where a `let` skipped by jumping to a later
+        // case throws when that case reads it.
+        const names = new Set();
         const body = [];
         for (;;) {
           this.trivia();
@@ -729,12 +704,11 @@ export class StatementParser {
           scanner.pos = probe;
           if (next === "case" || next === "default") break;
           if (scanner.eof()) scanner.error("NRS072", "Switch is never closed", { start });
-          body.push(this.statement(false, depth, caseNames));
+          body.push(this.statement(false, depth, names));
         }
         cases.push({ type: "SwitchCase", test, body, start: caseStart, end: scanner.pos });
       }
-
-      } finally { this.switchDepth -= 1; }
+      this.switchDepth--;
 
       if (cases.length === 0) scanner.error("NRS072", "Switch needs at least one case", { start });
       return { type: "SwitchStatement", discriminant, cases, start, end: scanner.pos };

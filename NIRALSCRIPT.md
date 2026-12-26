@@ -296,7 +296,7 @@ const isBox: boolean = counter instanceof Box
   completing derived path before `this` or a super-member access. Conditional
   branches and early returns are tracked; throws terminate a path. Constructors
   may return `this` or nothing, not replacement objects. `super()` inside loops,
-  try/catch/finally, parameter defaults or nested functions is not supported.
+  `switch`, try/catch/finally, parameter defaults or nested functions is not supported.
   Static blocks cannot return or await. Private names remain lexically restricted.
 - Types check known constructor/method arguments, fields, accessor writes and
   return values, including generic inheritance and nested instance types.
@@ -349,6 +349,15 @@ const isBox: boolean = counter instanceof Box
   lists are not supported. A `label:` prefix may precede any loop, and `break label`
   or `continue label` target that loop; labels are function-scoped, must be unique,
   and may only prefix loops. Async iteration remains unsupported.
+- `switch (value) { case test: ... default: ... }` compares with `===` and falls
+  through as in JavaScript: a case runs on into the next unless it ends in `break`,
+  `return`, `throw` or `continue`. Case bodies need no braces. Each case is its own
+  scope, so two cases may declare the same name and neither sees the other's
+  bindings; JavaScript shares one scope, where reading a binding from a skipped case
+  throws. Two cases with the same constant value are rejected with NRS072.
+- `enum Name { A, B = 5, C = "c", D = -1 }` is a top-level declaration of string or
+  number literals. A member without a value is one more than the last number, from 0.
+  It emits a frozen object, and assigning to a member is rejected with NRS074.
 - `for (const key in record) { ... }` walks own enumerable keys. The binding must
   be a plain identifier and is always typed `string`, so destructured ids and
   explicit annotations are rejected with NRS072. `break`/`continue` behave as in
@@ -681,7 +690,7 @@ intermediate modules (`a.nrs` re-exports from `b.nrs` which re-exports from
 `c.nrs`). Re-exporting a name the target module does not export, or omitting the
 `from` clause, is rejected with NRS078/NIRAL078.
 
-Library top levels permit imports, re-exports, constants, functions and type aliases. Local names stay
+Library top levels permit imports, re-exports, constants, functions, classes, enums and type aliases. A plain import of an enum brings both its value and its type. Local names stay
 private unless the declaration is exported; aliases do not expose other module
 bindings. Imports are readonly bindings (constant objects are not deeply frozen).
 Default/namespace imports, bare side-effect imports, cyclic graphs and
@@ -786,7 +795,11 @@ rest parameter after all fixed arguments. Generic inference covers basic nested
 arrays, records, promises and callbacks, not all union or recursive cases.
 
 Branches narrow `typeof`, equality, null and discriminated unions, including
-early-return guards. Calls/writes invalidate relevant facts; loops conservatively
+early-return guards. Equality accepts enum members as well as literals, and an enum
+member is a type (`Color.Red`), so it can tag a union. `switch` narrows the same way:
+each case sees its own value, `default` and the code after see what is left. A switch
+whose cases cover every value of a finite type needs no `default` to satisfy a return
+type; otherwise the error names the values it leaves out. Calls/writes invalidate relevant facts; loops conservatively
 discard facts across backedges. Assignment contracts use the declared type, not
 only the current narrowed read type.
 

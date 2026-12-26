@@ -2709,3 +2709,55 @@ test("NiralScript enums reject members a value could not hold", () => {
   // An enum's name is a type as well as a value, so only its members satisfy it.
   assert.throws(() => compileNiralScript('enum C { Red, Green }\nfunction f(): string { return C.Red }', "e.nrs", { strictTypes: true }), /Expected string/);
 });
+
+test("NiralScript switch and enums work in components, with state written inside cases", async () => {
+  const source = [
+    'enum Step { A = -1, B, C }',
+    'state step = Step.A',
+    'derive label = name(step)',
+    'function name(s: number): string {',
+    '  switch (s) {',
+    '    case Step.A: return "first"',
+    '    case Step.B:',
+    '      const text = "second"',
+    '      return text',
+    '    default: return "last"',
+    '  }',
+    '}',
+    'function next() {',
+    '  switch (step) {',
+    '    case Step.A:',
+    '      step = Step.B',
+    '      break',
+    '    case Step.B:',
+    '      const text = Step.C',
+    '      step = text',
+    '  }',
+    '}',
+  ].join("\n");
+  const lowered = lowerNiralScript(source, "steps.nrs");
+  assert.match(lowered, /\$state\(/);
+  const { instance } = await (async () => {
+    const code = compileStandalone(source, "steps.nrs", { strictTypes: true }).code;
+    return { instance: (await import("data:text/javascript;base64," + Buffer.from(code).toString("base64"))).createInstance() };
+  })();
+  const seen = [instance.values.label];
+  for (let index = 0; index < 2; index++) { instance.values.next(); seen.push(instance.values.label); }
+  assert.deepEqual(seen, ["first", "second", "last"]);
+  const directory = mkdtempSync(join(tmpdir(), "niral-switch-"));
+  try {
+    writeFileSync(join(directory, "steps.niral"), `<script lang="niralscript">\n${source}\n</script>\n<p>{label} {Step.C}</p>`);
+    const component = await loadComponent(join(directory, "steps.niral"), [], directory);
+    assert.match(renderComponent(component.mod.default).replace(/<!--.*?-->/g, ""), /<p[^>]*>first 1<\/p>/);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("NiralScript editor support covers switch and enums", () => {
+  const text = 'enum Color { Red, Green = 5 }\nconst c = Color.Red';
+  assert.match(nrsHover(text, text.lastIndexOf("Color"), "/x.nrs"), /enum Color \{ Red, Green = 5 \}/);
+  const members = nrsCompletions(text, text.length - 3, "/x.nrs");
+  assert.deepEqual(members.map(({ label, detail }) => [label, detail]), [["Red", "Red"], ["Green", "Green = 5"]]);
+  const keywords = nrsCompletions("", 0, "/x.nrs").map(item => item.label);
+  for (const word of ["switch", "case", "default", "enum"]) assert.ok(keywords.includes(word), word);
+  assert.match(nrsHover("switch", 2, "/x.nrs"), /case matching a value/);
+});

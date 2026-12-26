@@ -97,8 +97,9 @@ export function readType(parser) {
     else if (token.kind === "-") value = { kind: "literal", value: -parser.expect("number").value };
     else if (token.kind === "identifier") {
       const args = [];
-      if (parser.eat("<")) { do { args.push(union()); } while (parser.eat(",")); parser.expectClose(); }
-      value = { kind: "reference", name: token.value, args, start: token.start, end: token.end };
+      const member = parser.eat(".") ? parser.expect("identifier") : null;
+      if (!member && parser.eat("<")) { do { args.push(union()); } while (parser.eat(",")); parser.expectClose(); }
+      value = { kind: "reference", name: token.value, args, ...(member ? { member: member.value } : {}), start: token.start, end: (member ?? token).end };
     }
     else parser.error("Expected a type", token.start);
     while (parser.eat("[")) { parser.expect("]"); value = { kind: "array", element: value }; }
@@ -261,6 +262,12 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     }
     return null;
   }
+  // Types a module passes on with `export { Name } from`, which it does not declare itself.
+  const reexportedTypes = new Map(owners.map(owner => [owner, new Map()]));
+  const exportedType = (owner, name) => {
+    const alias = typeScopes.get(owner)?.get(name);
+    return alias?.exported && ownerOf(alias) === owner ? alias : reexportedTypes.get(owner)?.get(name);
+  };
   for (const owner of owners) {
     const scope = typeScopes.get(owner);
     for (const node of owner.body) if (["TypeAliasDeclaration", "InterfaceDeclaration", "ClassDeclaration", "EnumDeclaration"].includes(node.type)) {
@@ -270,11 +277,19 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     for (const node of owner.body) if (node.type === "ImportDeclaration") {
       const target = owners.find(owner => owner.filename === node.target);
       for (const specifier of node.specifiers) {
-        const alias = typeScopes.get(target)?.get(specifier.imported.name);
-        if (!node.typeOnly && alias?.type !== "ClassDeclaration") continue;
-        if (!alias?.exported || ownerOf(alias) !== target) fail(`Module does not export type '${specifier.imported.name}'`, specifier.imported);
+        const alias = exportedType(target, specifier.imported.name);
+        // Classes and enums are values and types at once, so a plain import brings both.
+        if (!node.typeOnly && !["ClassDeclaration", "EnumDeclaration"].includes(alias?.type)) continue;
+        if (!alias) fail(`Module does not export type '${specifier.imported.name}'`, specifier.imported);
         if (scope.has(specifier.local.name)) fail(`Duplicate type '${specifier.local.name}'`, specifier.local);
         scope.set(specifier.local.name, alias);
+      }
+    }
+    for (const node of owner.body) if (node.type === "ExportNamedDeclaration") {
+      const target = owners.find(owner => owner.filename === node.target);
+      for (const specifier of node.specifiers) {
+        const alias = exportedType(target, specifier.imported.name);
+        if (alias) reexportedTypes.get(owner).set(specifier.local.name, alias);
       }
     }
   }
@@ -282,6 +297,14 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
   const resolving = new Map();
   function resolveType(value, location, seen = new Set(), substitutions = new Map()) {
     if (value.kind === "reference") {
+      if (value.member) {
+        const owner = typeScopes.get(ownerOf(location)).get(value.name);
+        if (owner?.type !== "EnumDeclaration") fail(`'${value.name}' is not an enum, so it has no member types`, value);
+        const member = owner.members.find(member => member.key.name === value.member);
+        if (!member) fail(`Enum '${value.name}' has no member '${value.member}'`, value);
+        analysis.typeReferences.set(value, { kind: "type", id: owner.id, declaration: owner });
+        return { kind: "literal", value: member.value.value };
+      }
       if (substitutions.has(value.name)) return substitutions.get(value.name);
       const generic = genericOwners.find(owner => location.start >= owner.start && location.start < owner.end && owner.typeParameters.value.names.includes(value.name));
       if (generic) {
@@ -420,7 +443,7 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
   });
   function resultOf(fn, seen) {
     if (fn.returnType) return typeOf(fn.returnType);
-    const result = fn.body.type === "BlockStatement" ? merge(returns(fn.body).map(node => infer(node.argument, seen)).concat(terminates(fn.body) ? [] : [UNDEFINED])) : infer(fn.body, seen);
+    const result = fn.body.type === "BlockStatement" ? merge(returns(fn.body).map(node => infer(node.argument, seen)).concat(terminates(fn.body, seen) ? [] : [UNDEFINED])) : infer(fn.body, seen);
     return fn.async ? { kind: "promise", result: unwrap(result) } : result;
   }
   function unwrap(value) {
@@ -522,6 +545,13 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     if (value.kind === "union") return merge(value.members.map(widen));
     return value;
   }
+  // Literals act as their primitive in arithmetic and method calls, and so does
+  // a union that is all one primitive, such as what two grouped cases leave.
+  function primitive(value) {
+    if (!["literal", "union"].includes(value.kind)) return value;
+    const wide = widen(value);
+    return ["string", "number", "bigint", "boolean"].includes(wide.kind) ? wide : value;
+  }
   function projectPattern(pattern, value, target, seen) {
     if (!pattern) return null;
     if (pattern.type === "Identifier") return pattern === target ? value : null;
@@ -602,10 +632,8 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     }
     if (node.type === "BinaryExpression") {
       if (["===", "!==", "<", "<=", ">", ">=", "instanceof"].includes(node.operator)) return { kind: "boolean" };
-      const leftValue = infer(node.left, seen);
-      const rightValue = infer(node.right, seen);
-      const left = leftValue.kind === "literal" ? { kind: typeof leftValue.value } : leftValue;
-      const right = rightValue.kind === "literal" ? { kind: typeof rightValue.value } : rightValue;
+      const left = primitive(infer(node.left, seen));
+      const right = primitive(infer(node.right, seen));
       if (node.operator === "+") {
         if (left.kind === "string" || right.kind === "string") return { kind: "string" };
         if (left.kind === "bigint" && right.kind === "bigint") return { kind: "bigint" };
@@ -643,7 +671,7 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
       if (callee.kind === "function") return callSignature(callee.node, node, seen).result;
       if (callee.kind === "signature") return callee.result;
       if (node.callee.type === "MemberExpression") {
-        const receiver = infer(node.callee.object, seen);
+        const receiver = primitive(infer(node.callee.object, seen));
         const method = node.callee.computed ? node.callee.property.value : node.callee.property.name;
         if (receiver.kind === "string" || receiver.kind === "literal" && typeof receiver.value === "string") {
           if (["slice", "substring", "trim", "trimStart", "trimEnd", "toUpperCase", "toLowerCase", "charAt"].includes(method)) return { kind: "string" };
@@ -674,20 +702,74 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     }
     return result;
   }
-  function terminates(node) {
+  // Whether running a node always leaves the function, by return or throw.
+  function terminates(node, seen = new Set()) {
+    const ends = child => terminates(child, seen);
     if (!node) return false;
     if (["ReturnStatement", "ThrowStatement"].includes(node.type)) return true;
-    if (node.type === "BlockStatement") return node.body.some(terminates);
-    if (node.type === "IfStatement") return terminates(node.consequent) && terminates(node.alternate);
-    if (node.type === "TryStatement") return terminates(node.finalizer) || terminates(node.block) && (!node.handler || terminates(node.handler.body));
+    if (node.type === "BlockStatement") return node.body.some(ends);
+    if (node.type === "IfStatement") return ends(node.consequent) && ends(node.alternate);
+    if (node.type === "TryStatement") return ends(node.finalizer) || ends(node.block) && (!node.handler || ends(node.handler.body));
     if (node.type === "SwitchStatement") {
-      // Without a default, a value matching nothing falls past the switch, so
-      // it cannot terminate. With one, every clause must terminate — except an
-      // empty clause, which falls through to the next and is covered there.
-      if (!node.cases.some(clause => !clause.test)) return false;
-      return node.cases.every(clause => clause.body.length === 0 || clause.body.some(terminates));
+      // Some case must match, none may break out, and since a case that does
+      // not end runs on into the next, the last one must end.
+      return (node.cases.some(clause => !clause.test) || uncovered(node, seen)?.length === 0)
+        && !node.cases.some(clause => breaksOut(clause.body, seen))
+        && node.cases.at(-1).body.some(ends);
     }
     return false;
+  }
+  // Whether a reachable statement breaks out of the switch these belong to. A
+  // break inside a nested loop or switch leaves only that one; a labeled break
+  // leaves a loop outside this switch, and a loop never counts as ending.
+  function breaksOut(statements, seen) {
+    for (const node of statements) {
+      if (node.type === "BreakStatement") return !node.label;
+      const nested = node.type === "BlockStatement" ? [node.body]
+        : node.type === "IfStatement" ? [[node.consequent], node.alternate ? [node.alternate] : []]
+        : node.type === "TryStatement" ? [[node.block], node.handler ? [node.handler.body] : [], node.finalizer ? [node.finalizer] : []] : [];
+      if (nested.some(list => breaksOut(list, seen))) return true;
+      if (leaves(node, seen)) return false;
+    }
+    return false;
+  }
+  // Whether control never runs on to the statement after this one.
+  function leaves(node, seen) {
+    if (!node) return false;
+    if (["BreakStatement", "ContinueStatement"].includes(node.type)) return true;
+    if (node.type === "BlockStatement") return node.body.some(child => leaves(child, seen));
+    if (node.type === "IfStatement") return leaves(node.consequent, seen) && leaves(node.alternate, seen);
+    return terminates(node, seen);
+  }
+  // The values of a switch's subject that no case handles, or null when the
+  // subject is not a known, finite set of values.
+  function uncovered(node, seen = new Set()) {
+    let subject = node.discriminant;
+    while (subject.type === "ParenthesizedExpression") subject = subject.expression;
+    const typeofCheck = subject.type === "UnaryExpression" && subject.operator === "typeof";
+    if (typeofCheck) subject = subject.argument;
+    if (!["Identifier", "MemberExpression"].includes(subject.type)) return null;
+    const value = infer(subject, seen);
+    let members = value.kind === "union" ? value.members : [value];
+    if (typeofCheck) {
+      if (members.some(member => ["unknown", "any", "parameter"].includes(member.kind))) return null;
+      members = [...new Set(members.map(typeName))].map(value => ({ kind: "literal", value }));
+    } else members = members.flatMap(member => member.kind === "boolean" ? [true, false].map(value => ({ kind: "literal", value })) : [member]);
+    if (!members.every(member => ["literal", "null", "undefined", "never"].includes(member.kind))) return null;
+    const handled = node.cases.map(clause => clause.test && analysis.constantOf(clause.test)).filter(Boolean).map(constant => constant.value);
+    return members.filter(member => member.kind !== "never" && !handled.includes(member.kind === "literal" ? member.value : member.kind === "null" ? null : undefined));
+  }
+  // Name the cases a function's final switch leaves out, as the source would write them.
+  function missingCases(fn) {
+    const last = fn.body.body.at(-1);
+    if (last?.type !== "SwitchStatement" || last.cases.some(clause => !clause.test)) return "";
+    const missing = uncovered(last) ?? [];
+    const source = last.cases.map(clause => clause.test.type === "MemberExpression" && analysis.enumOf(clause.test.object)).find(Boolean);
+    const names = missing.map(({ kind, value }) => {
+      const member = source && source.members.find(member => member.value.value === value);
+      return member ? `${source.id.name}.${member.key.name}` : kind === "literal" ? JSON.stringify(value) : kind;
+    });
+    return names.length ? `; the switch does not handle ${names.join(", ")}` : "";
   }
   function contracted(node, seen = new Set()) {
     if (!node || seen.has(node)) return false;
@@ -703,6 +785,13 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     return false;
   }
 
+  // What `typeof` returns for a value of this type.
+  function typeName(value) {
+    if (value.kind === "literal") return typeof value.value;
+    if (["function", "signature", "constructor"].includes(value.kind)) return "function";
+    if (["string", "number", "bigint", "boolean", "undefined"].includes(value.kind)) return value.kind;
+    return value.kind === "void" ? "undefined" : "object";
+  }
   function narrowed(test, environment, truth) {
     const result = new Map(environment);
     if (test.type === "ParenthesizedExpression") return narrowed(test.expression, result, truth);
@@ -715,8 +804,9 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     if (test.type === "BinaryExpression" && ["===", "!=="].includes(test.operator)) {
       subject = test.left;
       literal = test.right;
-      if (subject.type === "Literal") [subject, literal] = [literal, subject];
-      if (literal.type !== "Literal" && !(literal.type === "Identifier" && literal.name === "undefined" && analysis.resolved.get(literal)?.kind === "global")) return result;
+      if (analysis.constantOf(subject)) [subject, literal] = [literal, subject];
+      literal = analysis.constantOf(literal);
+      if (!literal) return result;
       equal = test.operator === "===" ? truth : !truth;
       if (subject.type === "UnaryExpression" && subject.operator === "typeof") { typeofCheck = true; subject = subject.argument; }
     } else if (test.type !== "Identifier") return result;
@@ -726,17 +816,17 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     if (!binding) return result;
     const value = environment.get(binding) ?? infer(identifier);
     const members = value.kind === "union" ? value.members : [value];
-    const target = literal ? literal.type === "Identifier" ? UNDEFINED : literal.value === null ? { kind: "null" } : { kind: "literal", value: literal.value } : null;
+    const target = literal ? literal.value === undefined ? UNDEFINED : literal.value === null ? { kind: "null" } : { kind: "literal", value: literal.value } : null;
     const selected = members.filter(member => {
       const candidate = subject.type === "MemberExpression" ? property(member, subject.property.name) : member;
-      if (typeofCheck) {
-        if (candidate.kind === "unknown") return true;
-        const matches = (candidate.kind === "literal" ? typeof candidate.value : candidate.kind === "null" || candidate.kind === "array" ? "object" : candidate.kind) === literal.value;
-        return matches === equal;
-      }
       if (!target) return !truth || !["null", "undefined"].includes(candidate.kind) && !(candidate.kind === "literal" && !candidate.value);
-      if (candidate.kind === "unknown" || candidate.kind === "string" || candidate.kind === "number" || candidate.kind === "boolean") return true;
-      return accepts(target, candidate, true) === equal;
+      // Each part of the candidate matches, does not, or (null) could do either.
+      const matches = (candidate.kind === "union" ? candidate.members : [candidate]).map(part => {
+        if (["unknown", "any", "parameter"].includes(part.kind)) return null;
+        if (typeofCheck) return typeName(part) === literal.value;
+        return ["string", "number", "bigint", "boolean"].includes(part.kind) ? null : accepts(target, part, true);
+      });
+      return equal ? matches.some(match => match !== false) : matches.some(match => match !== true);
     });
     let narrowedValue = merge(selected);
     if (typeofCheck && equal && ["string", "number", "boolean", "undefined"].includes(literal.value) && value.kind === "unknown") narrowedValue = { kind: literal.value };
@@ -761,10 +851,11 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
       const current = flow(node.test, environment);
       const consequent = flow(node.consequent, narrowed(node.test, current, true));
       const alternate = node.alternate ? flow(node.alternate, narrowed(node.test, current, false)) : narrowed(node.test, current, false);
-      if (terminates(node.consequent)) return alternate;
-      if (terminates(node.alternate)) return consequent;
-      return new Map([...consequent].filter(([binding, value]) => JSON.stringify(alternate.get(binding)) === JSON.stringify(value)));
+      if (leaves(node.consequent, new Set())) return alternate;
+      if (leaves(node.alternate, new Set())) return consequent;
+      return new Map([...consequent].filter(([binding, value]) => alternate.has(binding) && identify(alternate.get(binding)) === identify(value)));
     }
+    if (node.type === "SwitchStatement") return flowSwitch(node, flow(node.discriminant, environment));
     if (node.type === "LogicalExpression") {
       flow(node.left, environment);
       flow(node.right, narrowed(node.left, environment, node.operator === "&&"));
@@ -783,15 +874,59 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
       if (Array.isArray(child)) for (const item of child) current = flow(item, current);
       else if (child?.type) current = flow(child, current);
     }
+    invalidate(node, current);
+    return current;
+  }
+  // Forget what an assignment or call may have changed.
+  function invalidate(node, environment) {
     if (node.type === "AssignmentStatement") {
       for (const leaf of assignmentTargets(node.left)) {
-        current.delete(analysis.resolved.get(leaf.type === "MemberExpression" ? leaf.object : leaf));
+        environment.delete(analysis.resolved.get(leaf.type === "MemberExpression" ? leaf.object : leaf));
       }
     }
-    if (node.type === "CallExpression") for (const [binding, value] of current) {
-      if (["let", "state"].includes(binding.kind) || !["literal", "string", "number", "boolean"].includes(value.kind)) current.delete(binding);
+    if (node.type === "CallExpression") for (const [binding, value] of environment) {
+      if (["let", "state"].includes(binding.kind) || !["literal", "string", "number", "boolean"].includes(value.kind)) environment.delete(binding);
     }
-    return current;
+  }
+  // What is known when control may arrive by any of several routes.
+  function join(environments) {
+    const [first, ...rest] = environments;
+    return new Map([...first ?? []].filter(([binding]) => rest.every(other => other.has(binding))).map(([binding, value]) => {
+      const joined = merge([value, ...rest.map(other => other.get(binding))]);
+      if (joined.kind !== "union") return [binding, joined];
+      // `1 | number` is just `number`.
+      const kinds = new Set(joined.members.map(member => member.kind));
+      return [binding, merge(joined.members.filter(member => member.kind !== "literal" || !kinds.has(typeof member.value)))];
+    }));
+  }
+  function flowSwitch(node, environment) {
+    const equals = clause => ({ type: "BinaryExpression", operator: "===", left: node.discriminant, right: clause.test });
+    // Tests run in order, each knowing the ones before it did not match.
+    let unmatched = environment;
+    const entries = new Map();
+    for (const clause of node.cases) if (clause.test) {
+      unmatched = flow(clause.test, unmatched);
+      entries.set(clause, narrowed(equals(clause), unmatched, true));
+      unmatched = narrowed(equals(clause), unmatched, false);
+    }
+    const exits = [];
+    let previous = null;
+    for (const clause of node.cases) {
+      const matched = entries.get(clause) ?? unmatched;
+      const entry = previous ? join([matched, previous]) : matched;
+      let current = entry;
+      for (const child of clause.body) current = flow(child, current);
+      if (breaksOut(clause.body, new Set())) {
+        // The break may sit anywhere in the case, before or after its changes.
+        const left = new Map(entry);
+        for (const child of clause.body) walk(child, inner => invalidate(inner, left));
+        exits.push(left);
+      }
+      previous = clause.body.some(child => leaves(child, new Set())) ? null : current;
+    }
+    if (previous) exits.push(previous);
+    if (!node.cases.some(clause => !clause.test) && uncovered(node)?.length !== 0) exits.push(unmatched);
+    return exits.length ? join(exits) : unmatched;
   }
   for (const node of variables) if (node.id?.typeAnnotation) contextualize(node.init, typeOf(node.id.typeAnnotation));
   for (const node of calls) {
@@ -954,7 +1089,9 @@ export function checkTypes(program, analysis, { strictTypes = false, taintSource
     }
     const values = fn.body.type === "BlockStatement" ? returns(fn.body).map(node => node.argument) : [fn.body];
     for (const value of values) check(expected, fn.async ? unwrap(infer(value)) : infer(value), value ?? fn.returnType ?? fn);
-    if (fn.body.type === "BlockStatement" && !terminates(fn.body)) check(expected, UNDEFINED, fn.returnType ?? fn);
+    if (fn.body.type === "BlockStatement" && !terminates(fn.body) && !accepts(expected, UNDEFINED, strictTypes, baseType)) {
+      fail(`Expected ${describe(expected)}, received undefined${missingCases(fn)}`, fn.returnType ?? fn);
+    }
   }
 
   checkTaint(program, analysis, { annotated, calls, taintSources: new Set(taintSources), taintExportedParams });

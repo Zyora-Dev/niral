@@ -43,6 +43,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
   const loops = [];
   const catches = [];
   const throws = [];
+  const switches = [];
   const defaultSources = [];
   const ambient = new Map([...globals].map(name => [name, { name, kind: "global" }]));
   const root = { parent: { bindings: ambient }, bindings: new Map(), depth: 0, async: topLevelAwait };
@@ -278,7 +279,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
                 states = construction(node.left, states, nested);
                 return new Set([...states, ...construction(node.right, states, nested)]);
               }
-              if (["ForStatement", "ForOfStatement", "ForInStatement", "WhileStatement", "DoWhileStatement", "TryStatement"].includes(node.type)) {
+              if (["ForStatement", "ForOfStatement", "ForInStatement", "WhileStatement", "DoWhileStatement", "TryStatement", "SwitchStatement"].includes(node.type)) {
                 for (const child of children(node)) construction(child, states, true);
                 return states;
               }
@@ -319,17 +320,14 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
         expression(node.test, scope, false);
         block(node.body, scope);
         break;
-      case "SwitchStatement": {
+      case "SwitchStatement":
+        switches.push(node);
         expression(node.discriminant, scope, false);
-        // All cases share one scope, matching JavaScript, so a `let` declared
-        // in one case is visible to the ones after it.
-        const inner = { parent: scope, bindings: new Map(), depth: scope.depth, owner: scope.owner, async: scope.async, receiver: scope.receiver };
         for (const clause of node.cases) {
-          if (clause.test) expression(clause.test, inner, false);
-          for (const child of clause.body) statement(child, inner);
+          if (clause.test) expression(clause.test, scope, false);
+          block(clause, scope);
         }
         break;
-      }
       case "LabeledStatement":
         statement(node.body, scope);
         break;
@@ -682,6 +680,43 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
     }
     return returns.get(fn);
   }
+  // The enum a node names, directly, through an import or through `const alias = Enum`.
+  function enumOf(node, seen = new Set()) {
+    node = unwrap(node);
+    if (node?.type !== "Identifier") return null;
+    let binding = resolved.get(node);
+    while (binding?.reexport) binding = binding.reexport;
+    if (!binding || seen.has(binding)) return null;
+    const declaration = declarations.get(binding);
+    if (declaration?.type === "EnumDeclaration") return declaration;
+    return binding.kind === "const" && !binding.path?.length ? enumOf(declaration?.init, seen.add(binding)) : null;
+  }
+  // The value of an expression that is fixed when it is written: a literal, a
+  // negative number, `undefined` or an enum member. Null when it is not.
+  function constantOf(node) {
+    node = unwrap(node);
+    if (node?.type === "Literal") return { value: node.value };
+    if (node?.type === "UnaryExpression" && node.operator === "-" && typeof node.argument.value === "number") return { value: -node.argument.value };
+    if (node?.type === "Identifier" && node.name === "undefined" && resolved.get(node)?.kind === "global") return { value: undefined };
+    if (node?.type !== "MemberExpression") return null;
+    const key = node.computed ? node.property.value : node.property.name;
+    const member = enumOf(node.object)?.members.find(member => member.key.name === key);
+    return member ? { value: member.value.value } : null;
+  }
+  for (const node of switches) {
+    const handled = new Set();
+    for (const { test } of node.cases) {
+      const constant = test && constantOf(test);
+      if (!constant) continue;
+      const key = `${typeof constant.value}:${constant.value}`;
+      if (handled.has(key)) fail("NRS072", `Duplicate case '${program.source.slice(test.start, test.end).trim()}'; an earlier case already handles this value`, test);
+      handled.add(key);
+    }
+  }
+  for (const assignment of assignments) for (const leaf of assignmentTargets(assignment.left)) {
+    const declaration = leaf.type === "MemberExpression" && enumOf(leaf.object);
+    if (declaration) fail("NRS074", `Cannot assign to a member of enum '${declaration.id.name}'`, leaf);
+  }
   function readOnlyOrigin(node, seen = new Set()) {
     node = unwrap(node);
     if (!node) return null;
@@ -952,6 +987,11 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       initialized(node.body, node.body.start, seen, active);
       return;
     }
+    if (node.type === "SwitchStatement" && !owner) {
+      for (const child of [node.discriminant, ...node.cases.map(clause => clause.test)]) initialized(child, position, seen, active);
+      for (const child of node.cases.flatMap(clause => clause.body)) initialized(child, child.start, seen, active);
+      return;
+    }
     if (node.type === "ForStatement" && !owner) {
       for (const child of [node.init, node.test, node.body, node.update].filter(Boolean)) initialized(child, child.start, seen, active);
       return;
@@ -981,7 +1021,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
   for (const module of [...(program.modules ?? []), program]) {
     for (const node of module.body) initialized(node, node.start);
   }
-  const analysis = { bindings, references, root, imports, arrows, resolved, declarations, classes, classContexts, classOf, memberOf, constructorOf, baseOf, isStaticReceiver, topLevelAwait: awaited };
+  const analysis = { bindings, references, root, imports, arrows, resolved, declarations, classes, classContexts, classOf, memberOf, constructorOf, baseOf, enumOf, constantOf, isStaticReceiver, topLevelAwait: awaited };
   checkTypes(program, analysis, { strictTypes, taintSources, taintExportedParams });
   return analysis;
 }
