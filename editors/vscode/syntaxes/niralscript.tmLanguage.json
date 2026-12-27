@@ -4,8 +4,9 @@
   "scopeName": "source.niralscript",
   "patterns": [
     { "name": "keyword.operator.niralscript", "match": "\\bcontract\\b(?=\\s*<)" },
-    { "name": "keyword.declaration.niralscript", "match": "\\b(state|derive|input|type|class|constructor|static|extends)\\b" },
-    { "name": "storage.type.niralscript", "match": "\\b(number|string|boolean|unknown|void|never|Promise)\\b" },
+    { "name": "keyword.declaration.niralscript", "match": "\\b(state|derive|input|type|interface|enum|class|constructor|static|extends|implements|abstract|override|readonly)\\b" },
+    { "name": "keyword.operator.niralscript", "match": "\\b(keyof|infer|satisfies|asserts)\\b(?!\\s*[:=(])|(?<=[\\w)\\]}\"'`]\\s)as\\b" },
+    { "name": "storage.type.niralscript", "match": "\\b(number|string|boolean|bigint|symbol|unknown|any|void|never|Promise)\\b" },
     { "include": "source.js" }
   ]
 }

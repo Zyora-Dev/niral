@@ -2,7 +2,7 @@
 // Copyright 2026 ZyoraLabs. Runtime Library Exception applies — see LICENSE.
 import { Scanner, RESERVED_WORDS, readRegExp } from "./scanner.js";
 import { StatementParser } from "./parser.js";
-import { readType, readTypeParameters } from "./types.js";
+import { noteTypeSyntax, readType, readTypeParameters } from "./type-syntax.js";
 
 const PRECEDENCE = new Map([
   ["??", 1], ["||", 1], ["&&", 2],
@@ -124,7 +124,7 @@ export class ExpressionParser {
   // the leading `>` closes this list and the remaining `>` tokens stay for outer lists.
   expectClose() {
     const token = this.peek();
-    if (token.kind === ">>" || token.kind === ">>>") {
+    if (/^>[>=]/.test(token.kind)) {
       this.current = null;
       this.lastEnd = this.scanner.pos = token.start + 1;
       return { kind: ">", value: ">", start: token.start, end: token.start + 1 };
@@ -132,10 +132,10 @@ export class ExpressionParser {
     return this.expect(">");
   }
 
-  annotation() {
+  annotation(result = false) {
     const colon = this.eat(":");
     if (!colon) return null;
-    const { value, end } = readType(this);
+    const { value, end } = readType(this, { result });
     return { type: "TypeAnnotation", value, start: colon.start, end };
   }
 
@@ -206,7 +206,15 @@ export class ExpressionParser {
       node = { type: array ? "ArrayPattern" : "ObjectPattern", [array ? "elements" : "properties"]: items, start: token.start, end: this.expect(close).end };
     } else this.error("Expected a binding pattern", token.start);
     if (annotation) {
+      const question = this.eat("?");
       const typeAnnotation = this.annotation();
+      if (question) {
+        if (!typeAnnotation) this.error("An optional parameter needs a type: name?: type", question.start);
+        if (this.peek().kind === "=") this.error("A parameter with a default is already optional", question.start);
+        // The mark goes from the output with the type.
+        typeAnnotation.start = question.start;
+        node.optional = true;
+      }
       if (typeAnnotation) node.typeAnnotation = typeAnnotation;
     }
     if (defaults && this.eat("=")) {
@@ -221,6 +229,7 @@ export class ExpressionParser {
     const names = new Set();
     while (this.peek().kind !== ")") {
       const item = this.binding(names, true, true);
+      if (items.at(-1)?.optional && !item.optional && !["AssignmentPattern", "RestElement"].includes(item.type)) this.error("A required parameter cannot follow an optional one", item.start);
       items.push(item);
       if (item.type === "RestElement" && this.peek().kind !== ")") this.error("Rest must be the last parameter", item.start);
       if (!this.eat(",")) break;
@@ -232,7 +241,7 @@ export class ExpressionParser {
     const position = this.scanner.pos;
     const current = this.current;
     try {
-      const annotation = this.annotation();
+      const annotation = this.annotation(true);
       if (annotation && this.peek().kind === "=>") return annotation;
     } catch (error) {
       if (error.name !== "NiralScriptError") throw error;
@@ -269,7 +278,8 @@ export class ExpressionParser {
   // `i++` where its value is used. It writes, so it carries the assignment it
   // performs and every check on assignments applies to it.
   update(argument, operator, prefix, start, end) {
-    while (argument.type === "ParenthesizedExpression") argument = argument.expression;
+    argument = this.asserted(argument);
+    while (argument.type === "ParenthesizedExpression") argument = this.asserted(argument.expression);
     if (!["Identifier", "MemberExpression"].includes(argument.type)) this.error("Invalid assignment target", start);
     this.assignmentTarget(argument);
     const statement = { type: "AssignmentStatement", left: argument, operator: operator.kind === "++" ? "+=" : "-=", update: true, right: { type: "Literal", value: 1, start: operator.start, end: operator.end }, start, end };
@@ -367,9 +377,17 @@ export class ExpressionParser {
       } else if (!construct && !optional && this.peek().kind === "identifier" && (this.peek().value === "as" || this.peek().value === "satisfies")) {
         const keyword = this.take();
         const typeStart = this.peek().start;
+        if (keyword.value === "as" && this.peek().value === "const") {
+          noteTypeSyntax();
+          expression = { type: "CastExpression", operator: "const", expression, start: expression.start, end: this.take().end };
+          continue;
+        }
         const { value, end } = readType(this);
         const castType = { type: "TypeAnnotation", value, start: typeStart, end };
-        expression = { type: "CastExpression", operator: keyword.value, expression, castType, start: expression.start, end };
+        expression = { type: "CastExpression", operator: keyword.value, expression, castType, start: expression.start, end: this.lastEnd };
+      } else if (!construct && !optional && this.peek().kind === "!" && !/[\r\n]/.test(this.scanner.src.slice(expression.end, this.peek().start))) {
+        noteTypeSyntax();
+        expression = { type: "CastExpression", operator: "!", expression, start: expression.start, end: this.take().end };
       } else return construct ? { type: "NewExpression", callee: expression, arguments: [], start: expression.start, end: expression.end } : expression;
     }
   }
@@ -575,7 +593,16 @@ export class ExpressionParser {
     }
   }
 
+  // `item.count! += 1`: the mark is about the type, the target is what it marks.
+  asserted(node) {
+    const { end } = node;
+    while (node.type === "CastExpression" && node.operator === "!") node = node.expression;
+    // Emitters that copy source text leave out what lies between.
+    return end === node.end ? node : { ...node, mark: { start: node.end, end } };
+  }
+
   assignmentTarget(node) {
+    node = this.asserted(node);
     if (node.type === "Identifier") {
       if (RESERVED_WORDS.has(node.name)) this.error("Expected an assignable target", node.start);
       return node;

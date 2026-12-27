@@ -80,6 +80,17 @@ const KEYWORDS = {
   yield: "Hand a value to whoever loops over this generator; yield* hands over each value of another.",
   using: "A constant disposed through its [Symbol.dispose]() when the block ends. await using waits for [Symbol.asyncDispose]().",
   delete: "Remove an optional property from an object.",
+  interface: "The shape of an object: its properties and methods. Interfaces with one name add up.",
+  implements: "Check that the class has everything an interface asks for. Nothing is emitted for it.",
+  abstract: "A class to extend, not to construct. Its abstract members are left to the classes that extend it.",
+  override: "This member replaces one of the base class. It is an error when the base has none.",
+  readonly: "A property or list that is set once and then only read. Checked, not enforced at runtime.",
+  keyof: "The names of a type's properties, as a union of texts.",
+  satisfies: "Check a value against a type and keep the more exact type it has.",
+  as: "Treat a value as another type. `as const` keeps its exact values and makes it read-only.",
+  infer: "Name a part of the type matched in `T extends ... ? ... : ...`.",
+  is: "`value is Type`: the function returns true only for a value of that type.",
+  asserts: "`asserts value is Type`: the function returns only when the value is of that type.",
   in: "Test whether an object has a property.",
   export: "Export a constant, function, class, enum or type alias.",
   type: "A compile-time type alias, optionally generic; import it with import type.",
@@ -119,6 +130,7 @@ function symbolAt(text, offset, filename, options) {
   const contains = node => node && node.start <= position && position < node.end;
   let binding = analysis.references.find(reference => contains(reference.node))?.binding;
   binding ??= analysis.bindings.find(candidate => contains(candidate.id));
+  binding ??= analysis.bindings.find(candidate => analysis.declarations.get(candidate)?.overloads?.some(overload => contains(overload.id)));
   for (const [specifier, entry] of analysis.imports) {
     if (contains(specifier.imported) || contains(specifier.local)) binding = entry.binding;
   }
@@ -137,9 +149,11 @@ function signature(program, analysis, binding) {
   // Decorators widen a declaration's span, so hover text starts after them.
   const head = node => node.decorators?.length ? node.decorators[node.decorators.length - 1].end : node.start;
   if (declaration?.type === "ClassDeclaration") return program.source.slice(head(declaration), declaration.members[0]?.start ?? declaration.end - 1).trim().replace(/\s*\{$/, "");
-  if (declaration?.type === "MethodDefinition") return program.source.slice(head(declaration), declaration.body.start).trim();
+  if (declaration?.type === "MethodDefinition") return declaration.overloads?.map(overload => program.source.slice(overload.start, overload.end).trim()).join("\n") ?? program.source.slice(head(declaration), declaration.body?.start ?? declaration.end).trim();
   if (declaration?.type === "PropertyDefinition") return program.source.slice(head(declaration), declaration.end).trim();
   if (binding.kind === "type" || declaration?.type === "EnumDeclaration") return program.source.slice(declaration.start, declaration.end).trim();
+  // The overloads are what callers see; the function with the body is not one of them.
+  if (declaration?.overloads) return declaration.overloads.map(overload => program.source.slice(overload.start, overload.end).trim()).join("\n");
   if (["FunctionDeclaration", "FunctionExpression"].includes(declaration?.type)) return program.source.slice(declaration.start, declaration.body.start).trim();
   const annotation = binding.id.typeAnnotation;
   const label = program.source.slice(binding.id.start, annotation?.end ?? binding.id.end);

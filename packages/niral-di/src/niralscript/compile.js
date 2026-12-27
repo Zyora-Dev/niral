@@ -233,7 +233,7 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
         ).join(", ")}});`);
         break;
       case "ExportNamedDeclaration":
-        if (!node.external) node.specifiers.forEach((specifier, index) => {
+        if (!node.external && node.source && !node.typeOnly) node.specifiers.forEach((specifier, index) => {
           if (index) write("\n");
           if (specifier.namespace) return namespace(analysis.imports.get(specifier).binding);
           const local = analysis.bindings.find(binding => binding.id === specifier.local);
@@ -445,6 +445,7 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
   const exposed = [...analysis.root.bindings].filter(([, binding]) => binding.kind !== "external");
   const { defaultExport } = analysis.root;
   if (defaultExport && defaultExport.name !== "default") exposed.push(["default", defaultExport]);
+  for (const [name, binding] of analysis.root.listed ?? []) if (binding.kind !== "external" && !exposed.some(([taken]) => taken === name)) exposed.push([name, binding]);
   exposed.forEach(([name, binding], index) => {
     if (index) write(",\n");
     if (["function", "class", "const"].includes(binding.kind)) {

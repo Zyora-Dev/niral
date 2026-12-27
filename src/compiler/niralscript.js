@@ -167,7 +167,7 @@ function emitProgram(program, options, direct) {
         ).join(", ")}});`;
       case "ImportDeclaration":
       case "ExportNamedDeclaration":
-        if (node.typeOnly || node.external) return "";
+        if (node.typeOnly || node.external || !node.source) return "";
         return node.specifiers.map(specifier => {
           const { binding, scope } = analysis.imports.get(specifier);
           if (specifier.namespace) return `const ${name(binding)} = Object.freeze({ ${analysis.declarations.get(binding).init.properties.map(({ key, value }) => `${JSON.stringify(key.name)}: ${name(analysis.resolved.get(value))}`).join(", ")} });`;
@@ -276,6 +276,7 @@ function emitProgram(program, options, direct) {
   // Function expressions are spliced from source, so their bodies need the same rewrite arrows get.
   walk(program, node => {
     if (node.type === "FunctionExpression") replacements.push(node.body);
+    if (node.mark) edits.push({ ...node.mark, text: "" });
     if (node.type === "UpdateExpression" && direct && references.get(node.statement.left.start)?.kind === "state") replacements.push(node);
     if (node.type === "ImportExpression" && node.external) edits.push({ start: node.argument.start, end: node.argument.end, text: JSON.stringify(node.external) });
   });

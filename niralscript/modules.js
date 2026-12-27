@@ -20,14 +20,15 @@ const isModule = specifier => typeof specifier === "string" && specifier.endsWit
 
 // The names a linked module offers `export * from`: everything exported but its default.
 function exportedNames(owner) {
+  const onlyTypes = new Set(owner.body.flatMap(node => ["TypeAliasDeclaration", "InterfaceDeclaration"].includes(node.type) ? [node.id.name] : node.type === "ImportDeclaration" && node.typeOnly ? node.specifiers.map(specifier => specifier.local.name) : []));
   return owner.body.flatMap(node => {
-    if (node.type === "ExportNamedDeclaration") return node.specifiers.map(specifier => specifier.local.name);
+    if (node.type === "ExportNamedDeclaration") return node.typeOnly ? [] : node.specifiers.filter(({ imported }) => node.source || !onlyTypes.has(imported.name)).map(specifier => specifier.local.name).filter(name => name !== "default");
     return node.exported && !["TypeAliasDeclaration", "InterfaceDeclaration"].includes(node.type) ? patternBindings(node.id).map(({ id }) => id.name) : [];
   });
 }
 
 export function linkNiralScript(program, resolveModule, resolveExternal) {
-  if (!program.dynamicImports && !program.body.some(node => node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration")) return program;
+  if (!program.dynamicImports && !program.body.some(node => node.type === "ImportDeclaration" || node.type === "ExportNamedDeclaration" && node.source)) return program;
   const loaded = new Map([[program.filename, program]]);
   const visiting = new Set();
   const visited = new Set();
@@ -43,7 +44,7 @@ export function linkNiralScript(program, resolveModule, resolveExternal) {
       if (owner !== program && !["ImportDeclaration", "ExportNamedDeclaration", "FunctionDeclaration", "TypeAliasDeclaration", "InterfaceDeclaration", "ClassDeclaration", "EnumDeclaration"].includes(node.type) && !(node.type === "VariableDeclaration" && node.kind === "const")) {
         fail("Library modules may only contain imports, constants, functions, classes, enums and type aliases", owner, node);
       }
-      if (node.type !== "ImportDeclaration" && node.type !== "ExportNamedDeclaration") continue;
+      if (node.type !== "ImportDeclaration" && node.type !== "ExportNamedDeclaration" || !node.source) continue;
       const location = { source: owner.source, filename: owner.filename, start: node.source.start, end: node.source.end };
       if (!isModule(node.source.value)) {
         if (node.typeOnly) fail("Types can only be imported from .nrs modules", owner, node.source);

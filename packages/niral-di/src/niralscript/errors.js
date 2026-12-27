@@ -17,14 +17,10 @@ export class NiralScriptError extends Error {
     this.start = start;
     this.end = end;
     this.hint = hint ?? null;
-    this.line = 1;
-    let lineStart = 0;
-    for (let offset = 0; offset < start && offset < source.length; offset++) {
-      if (source[offset] === "\n") {
-        this.line++;
-        lineStart = offset + 1;
-      }
-    }
-    this.col = start - lineStart + 1;
   }
+
+  // Worked out when asked for: reading ahead throws errors nobody sees, and finding
+  // the line means going through the file.
+  get line() { return this.source.slice(0, Math.max(0, this.start)).split("\n").length; }
+  get col() { return this.start - (this.start > 0 ? this.source.lastIndexOf("\n", this.start - 1) + 1 : 0) + 1; }
 }

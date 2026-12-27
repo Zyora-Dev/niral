@@ -27,12 +27,10 @@ test("async functions require a Promise return annotation", () => {
   checksFail("export async function run(): number { return 1 }", /Promise/);
 });
 
-test("strict mode rejects implicit any from host globals in typed positions", () => {
-  // Documents the current strict-mode behavior: a global's result does not satisfy
-  // a concrete type without an explicit annotation. Guards against silent regressions.
+test("strict mode knows what a settled promise holds", () => {
   const source = "export async function run(): Promise<number> {\n  const value = await Promise.resolve(41)\n  return value + 1\n}";
-  checksFail(source, { code: "NRS080" }, { strictTypes: true, globals: ["Promise"] });
-  // Annotating the awaited value restores a clean check.
+  checksOk(source, { strictTypes: true, globals: ["Promise"] });
+  checksFail(source.replace("41", '"41"'), { code: "NRS080" }, { strictTypes: true, globals: ["Promise"] });
   const annotated = "export async function run(): Promise<number> {\n  const value: number = await Promise.resolve(41)\n  return value + 1\n}";
   checksOk(annotated, { strictTypes: true, globals: ["Promise"] });
 });

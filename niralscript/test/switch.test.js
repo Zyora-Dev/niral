@@ -50,7 +50,7 @@ test("cases narrow a union, and so does what is left after them", async () => {
   const area = SHAPE + fn("s: Shape): number", 'switch (s.kind) { case "circle": return s.r\n default: return s.text.length }');
   assert.equal(await call(area, { kind: "label", text: "four" }), 4);
   checksOk(SHAPE + fn("s: Shape): number", 'switch (s.kind) { case "circle": return s.r }\n return s.text.length'), strict);
-  checksFail(SHAPE + fn("s: Shape): number", 'switch (s.kind) { case "circle":\n case "label": return s.r }'), /Expected number/, strict);
+  checksFail(SHAPE + fn("s: Shape): number", 'switch (s.kind) { case "circle":\n case "label": return s.r }'), /'r' does not exist/, strict);
   checksFail(fn("p: string | null): number", 'if (p === null) { return 0 }\n switch (p.length) { case 1:\n p = null\n break }\n return p.length'), /narrow it first/, strict);
   checksOk(fn("n: number): number", "switch (n) { case 1:\n break\n case 2:\n case 3: return n + 1 }\n return n + 1"), strict);
   checksOk('enum Kind { A, B }\ntype T = { kind: Kind.A, n: number } | { kind: Kind.B, s: string }\n' + fn("t: T): number", "switch (t.kind) { case Kind.A: return t.n\n case Kind.B: return t.s.length }"), strict);

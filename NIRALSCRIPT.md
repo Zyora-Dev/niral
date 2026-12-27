@@ -178,7 +178,10 @@ const accepted = readOrder({ quantity: 2 })
   included in messages; field names appear in paths. One failure is reported,
   not an aggregate. Unions try branches in declaration order and retain the longest
   reported path when none passes.
-- Unknown, void, classes, function signatures, promises, recursive types and
+- Tuples, read-only lists, template literal types and records with an index signature
+  (`Record<string, number>`) are checked too, as are types built with `Partial`, `Pick`
+  and the like. With an index signature, every key not listed is checked against it.
+- Unknown, void, classes, maps, sets, function signatures, promises, recursive types and
   unresolved generic parameters cannot be runtime schemas. Unsupported contract
   types fail at compile time with NRS080 (NIRAL080 in components).
 - Generated schemas are limited to 64 nesting levels and 1024 type nodes;
@@ -242,12 +245,14 @@ function safe(term: tainted<string>): string {
   export function run(q: string) { return sql.query(sanitize(q)) }  // laundered — compiles
   ```
 - Propagation is conservative (taint-on-contact): a value is tainted whenever it is
-  derived from any tainted operand. Taint flows through assignment and reassignment,
-  aliasing, member access, array/object construction and spread, string `+` and
-  coercion, template literals, logical/conditional expressions, unary/update
-  operators, and the arguments and receiver of any non-laundering call. Only
-  literals, pure constants and laundered results are trusted, so there is no silent
-  bypass through an unmodeled expression shape.
+  derived from any tainted operand. Taint flows through every assignment operator,
+  destructuring, loops, aliasing, member access and writes, array/object construction
+  and spread, computed keys, string `+` and coercion, template literals, casts,
+  logical/conditional expressions, unary/update operators, thrown errors, and the
+  arguments and receiver of any non-laundering call. It follows values into the
+  parameters of the functions and callbacks they are passed to, across modules, and
+  out through what those return. Values stored inside a container of unknown shape,
+  or handed to imported JavaScript that keeps them, are not followed.
 - The taint is cleared only by an explicit launder: `contract<T>(value)` (which
   also validates the shape), `sanitize(value)`, `trust(value)`, or `escape(value)`
   (HTML-escaping, for the XSS sinks). The escape hatch is a named call, so a
@@ -256,8 +261,8 @@ function safe(term: tainted<string>): string {
   as the ambient `sql`) and the raw-HTML emitters `html(...)`, `raw(...)`,
   `unsafeHTML(...)` and `renderHTML(...)` — the functions that write unescaped HTML
   and are therefore the cross-site-scripting (XSS) injection points. A local binding
-  that shadows one of these names is not treated as the sink, so honest code is never
-  falsely flagged. Shell and `eval` sinks follow the same mechanism and are next.
+  that shadows one of these names is not treated as the sink; `const h = html` is still
+  the sink. As a template tag, as in html`...`, every value in it is checked. Shell and `eval` sinks follow the same mechanism and are next.
 - `NRS090` reports at the exact argument that carried the taint. Laundering with a
   contract gives you validation and de-tainting in one boundary; `sanitize`/`trust`
   are for cases where you have already proven the value safe by other means.
@@ -323,10 +328,15 @@ const isBox: boolean = counter instanceof Box
   undecorated form, so a replacing decorator is not type-checked, and the class
   cannot be referenced from its own static initializers.
 - Methods may be generators, and a member may be keyed by a well-known symbol:
-  `*[Symbol.iterator]() { ... }`, `[Symbol.dispose]() { ... }`. Other computed names, complex base expressions, abstract
-  classes, `implements`, and TypeScript visibility/readonly/parameter-property
-  modifiers are not supported. Use `#name` for native private members. This is
-  not full JS/TS class parity. `new.target` is available inside any function and
+  `*[Symbol.iterator]() { ... }`, `[Symbol.dispose]() { ... }`. Other computed names and complex base expressions
+  are not supported.
+- `abstract class` cannot be constructed; its `abstract` members have no body and must be
+  provided by the classes that extend it. `implements A, B` checks a class against
+  interfaces. `override` is an error when the base has no such member. `readonly` fields
+  are set in the constructor only. Fields may be optional (`name?: string`) or promised
+  to be set elsewhere (`name!: string`), and methods and constructors may be overloaded.
+  All of this is checked and then erased. There is no `public`, `private` or `protected`:
+  use `#name`, which JavaScript itself keeps private. `new.target` is available inside any function and
   reads as the constructor under `new`, otherwise `undefined`.
 
 ### Implemented Statements and Scopes
@@ -431,9 +441,9 @@ const isBox: boolean = counter instanceof Box
 Niral approves `map`, `filter`, `find`, `findIndex`, `some`, `every`, `forEach`
 and `reduce` on statically established arrays. Their callbacks participate in
 derived-effect, dependency-cycle, initialization and readonly checks, including
-block bodies. A helper may invoke a callback parameter only when all tracked
-sources resolve to one statically known function. Different callback identities
-merged at one invoked parameter are rejected conservatively.
+block bodies. A function may call whatever is passed to it. A derived value may use such a function
+only when every callback passed to it anywhere is statically known, and each of them is
+then held to the rules for derived values.
 
 Destructured bindings, iteration elements, callback parameters, callback returns,
 reducer accumulators and spreads preserve tracked readonly origins. Spreads are
@@ -705,8 +715,9 @@ export { twice, initial as start } from "./math.nrs"
 
 Re-exports participate in the dependency graph like imports and chain through
 intermediate modules (`a.nrs` re-exports from `b.nrs` which re-exports from
-`c.nrs`). Re-exporting a name the target module does not export, or omitting the
-`from` clause, is rejected with NRS078/NIRAL078.
+`c.nrs`). Re-exporting a name the target module does not export is rejected with
+NRS078/NIRAL078. Without `from`, `export { twice, initial as start }` exports names of the
+module itself, and `export type { Name }` exports only types.
 
 Library top levels permit imports, re-exports, constants, functions, classes, enums and type aliases. A plain import of an enum brings both its value and its type. Local names stay
 private unless the declaration is exported; aliases do not expose other module
@@ -764,9 +775,24 @@ async function read(value: number): Promise<number> { return await value }
 derive label: string = record?.name ?? "Missing"
 ```
 
-Supported types are `number`, `string`, `boolean`, `null`, `undefined`, `void`,
-`unknown`, postfix arrays, unions, parenthesized types, structural records with
-comma-separated identifier fields (optionally `?`) and `Promise<T>`. Annotations
+The type language is that of TypeScript, for the most part:
+
+| | |
+| --- | --- |
+| Basic | `number`, `string`, `boolean`, `bigint`, `symbol`, `null`, `undefined`, `void`, `unknown`, `any`, `never`, `object`, literals |
+| Lists | `T[]`, `Array<T>`, `readonly T[]`, tuples such as `[string, number?, ...boolean[]]` |
+| Objects | `{ a: number, b?: string, readonly c: boolean, [key: string]: unknown }`, methods, call and construct signatures |
+| Combining | unions, intersections (`A & B`), `keyof T`, `typeof value`, `T["name"]` |
+| Computing | mapped types, `T extends U ? X : Y` with `infer`, template literal types |
+| Built in | `Partial`, `Required`, `Readonly`, `Pick`, `Omit`, `Record`, `Exclude`, `Extract`, `NonNullable`, `ReturnType`, `Parameters`, `ConstructorParameters`, `InstanceType`, `Awaited`, `Uppercase`, `Lowercase`, `Capitalize`, `Uncapitalize`, `Map`, `Set`, `WeakMap`, `WeakSet`, `Promise`, `Date`, `RegExp`, `Error`, iterables |
+| Functions | optional (`x?: T`) and rest parameters, overloads, generics with constraints and defaults, `value is T`, `asserts value is T` |
+| Values | `as T`, `as const`, `satisfies T`, `value!` |
+
+Under strict checking the members of strings, numbers, lists, maps, sets and the like are
+known, so `text.nope()` is an error. So are `text * 2`, `1 < a < 5`, comparing two things
+that can never be equal, calling what is not a function, writing to something `readonly`,
+and a property in an object literal that its type does not have. `private` and `namespace`
+have no equivalent, and types cannot be imported from npm packages. Annotations
 can appear on inputs/state/derive, ordinary declarations (including patterns),
 named/arrow parameters and returns. Typed arrow parameters require parentheses.
 Async return annotations require `Promise<T>`. Annotations are erased by both
@@ -780,11 +806,12 @@ Missing returns are checked conservatively across branches and try/finally.
 
 Statically named `push`, `unshift`, `splice` and `fill` calls on known typed
 array receivers check every inserted value against the element contract.
-`splice` and `fill` also check numeric positions and required arguments; optional
+Strict checking does the same for lists without an annotation, going by what they start
+with; a list that starts as `[]` takes anything. `splice` and `fill` also check numeric positions and required arguments; optional
 positions accept `undefined`, and `fill` accepts at most three arguments. Simple
 aliases, record fields, annotated parameters/returns and literal bracket method
 names retain these checks. Array unions must satisfy every array member's
-contract. Unannotated arrays remain dynamic even beside other typed declarations.
+contract. Without strict checking, unannotated arrays remain dynamic.
 
 String, number and boolean literal types, reusable `type` aliases and explicit
 `import type { Name } from "./types.nrs"` are supported. Aliases are module-scoped,
@@ -829,7 +856,8 @@ supported collection methods supply contextual callback parameter/result types.
 Nested binding defaults and object/array rest project their types. Literal array
 spreads are checked positionally; dynamic spreads into typed functions require a
 rest parameter after all fixed arguments. Generic inference covers basic nested
-arrays, records, promises and callbacks, not all union or recursive cases.
+arrays, tuples, records, promises and callbacks. Plain arguments are read before callbacks,
+so they settle the types of callback parameters.
 
 Branches narrow `typeof`, equality, null and discriminated unions, including
 early-return guards. Equality accepts enum members as well as literals, and an enum
@@ -847,7 +875,8 @@ to require narrowing unknown and nullable values before typed use/property acces
 This is not runtime validation or a sound replacement for TypeScript. Approved host
 globals are treated as opaque-but-known, so property access, calls and `new` on
 them are permitted (and keep flowing as opaque) even under strict typing; unannotated
-server results and complex methods remain unknown; input annotations
+server results remain unknown. What `Math`, `Object.keys`, `Number`, `Promise.all` and
+similar everyday functions return is known. Input annotations
 do not validate supplied values. Function variance,
 generic inference and general collection-method checks remain bounded.
 Dynamic method selection and

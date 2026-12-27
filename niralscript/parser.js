@@ -2,7 +2,7 @@
 // Copyright 2026 ZyoraLabs. Runtime Library Exception applies — see LICENSE.
 import { Scanner, readExpressionStatement, RESERVED_WORDS } from "./scanner.js";
 import { parseExpression, ExpressionParser, patternBindings } from "./expressions.js";
-import { readType, readTypeParameters, typeReadCount } from "./types.js";
+import { readMembers, readType, readTypeParameters, typeReadCount } from "./type-syntax.js";
 
 export { NiralScriptError } from "./errors.js";
 export { analyzeNiralScript } from "./analysis.js";
@@ -76,9 +76,9 @@ export class StatementParser {
     return pattern;
   }
 
-  annotation() {
+  annotation(result = false) {
     const parser = new ExpressionParser(this.scanner.src, this.scanner.filename, this.scanner.pos, this.scanner.src.length);
-    const annotation = parser.annotation();
+    const annotation = parser.annotation(result);
     if (annotation) this.scanner.pos = parser.lastEnd;
     return annotation;
   }
@@ -93,6 +93,30 @@ export class StatementParser {
     return { type: "BlockStatement", body, start, end: scanner.pos };
   }
 
+  // function f(a: string): string
+  // function f(a: number): number
+  // function f(a: string | number) { ... }
+  // The headers say how it may be called; the last one, with the body, is the function.
+  overloaded(first, start, depth, topLevel) {
+    const scanner = this.scanner;
+    const overloads = [first];
+    while (true) {
+      this.trivia();
+      const next = scanner.pos;
+      const header = /(?:export\s+)?(async[ \t]+)?function\s+([A-Za-z_$][\w$]*)/y;
+      header.lastIndex = next;
+      const match = header.exec(scanner.src);
+      if (match?.[2] !== first.id.name) scanner.error("NRS072", `Function '${first.id.name}' has overloads but no body`, { start });
+      if (!topLevel && match[0].startsWith("export")) scanner.error("NRS078", "Exports are only valid at top level", { start: next });
+      const nameEnd = next + match[0].length;
+      scanner.pos = nameEnd;
+      const id = { type: "Identifier", name: first.id.name, start: nameEnd - first.id.name.length, end: nameEnd };
+      const node = this.functionRest(next, depth, id, !!match[1], "FunctionDeclaration", false, true);
+      if (node.type !== "OverloadSignature") return { ...node, overloads, start };
+      overloads.push(node);
+    }
+  }
+
   // The body of an if or loop: a block, or one statement standing for a block.
   branch(depth) {
     this.trivia();
@@ -102,7 +126,7 @@ export class StatementParser {
     const word = scanner.read(IDENTIFIER);
     scanner.pos = start;
     if (scanner.eof() || [";", "}"].includes(scanner.peek())) scanner.error("NRS072", "Expected a statement or a braced block", { start });
-    if (["const", "let", "state", "derive", "input", "function", "class", "enum", "type", "interface", "import", "export"].includes(word)) {
+    if (["const", "let", "state", "derive", "input", "function", "class", "abstract", "enum", "type", "interface", "import", "export"].includes(word)) {
       scanner.error("NRS072", `A '${word}' declaration here needs a braced block`, { start });
     }
     const statement = this.statement(false, depth, new Set());
@@ -153,7 +177,7 @@ export class StatementParser {
   }
 
   // Shared tail of `function f(...)` declarations and `function (...)` expressions.
-  functionRest(start, depth, id, async, type, generator = false) {
+  functionRest(start, depth, id, async, type, generator = false, overloadable = false) {
     const scanner = this.scanner;
     this.trivia();
     const genericParser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
@@ -168,7 +192,16 @@ export class StatementParser {
       throw error;
     }
     scanner.pos = parameterParser.scanner.pos;
-    const returnType = this.annotation();
+    const returnType = this.annotation(true);
+    if (overloadable) {
+      const afterHeader = scanner.pos;
+      this.trivia();
+      if (scanner.peek() !== "{") {
+        scanner.pos = afterHeader;
+        scanner.eat(";");
+        return { type: "OverloadSignature", ...(async ? { async: true } : {}), ...(returnType ? { returnType } : {}), ...(typeParameters ? { typeParameters } : {}), id, params, start, end: scanner.pos };
+      }
+    }
     const parameterNames = new Set();
     function collectNames(pattern) {
       if (!pattern) return;
@@ -193,7 +226,7 @@ export class StatementParser {
     return this.functionRest(start, 0, id, async, "FunctionExpression", generator);
   }
 
-  classDeclaration(start, depth, names, optional = false) {
+  classDeclaration(start, depth, names, optional = false, abstract = false) {
     const scanner = this.scanner;
     let id = null;
     if (!optional) {
@@ -222,14 +255,37 @@ export class StatementParser {
         superTypeArguments = { type: "TypeAnnotation", value: { kind: "arguments", values }, start: opening.start, end: close.end };
       }
     }
+    const implementing = [];
+    if (parser.peek().value === "implements") {
+      parser.take();
+      do {
+        const from = parser.peek().start;
+        const { value } = readType(parser);
+        implementing.push({ type: "TypeAnnotation", value, start: from, end: parser.lastEnd });
+      } while (parser.eat(","));
+    }
     parser.expect("{");
     const members = [];
+    const abstractMembers = [];
+    const pendingOverloads = [];
     const keys = new Map();
     while (parser.peek().kind !== "}") {
       if (parser.eat(";")) continue;
       const memberStart = parser.peek().start;
       const decorators = parser.decorators(!optional);
       let key = parser.take();
+      // abstract, override and readonly are ordinary names unless a member's name follows.
+      const flags = {};
+      const modifier = () => {
+        while (key.kind === "identifier" && ["abstract", "override", "readonly", "public", "private", "protected"].includes(key.value) && ["identifier", "string", "number", "[", "#", "*"].includes(parser.peek().kind)) {
+          if (["public", "private", "protected"].includes(key.value)) parser.error(`'${key.value}' is not part of NiralScript; name a private member #name`, key.start);
+          if (flags[key.value]) parser.error(`'${key.value}' is written twice`, key.start);
+          if (key.value === "abstract" && !abstract) parser.error("Abstract members belong in an abstract class", key.start);
+          flags[key.value] = true;
+          key = parser.take();
+        }
+      };
+      modifier();
       let isStatic = false;
       let async = false;
       let kind = "method";
@@ -244,6 +300,8 @@ export class StatementParser {
           continue;
         }
         key = parser.take();
+        modifier();
+        if (flags.abstract) parser.error("Static members cannot be abstract", key.start);
       }
       if (key.value === "async" && ["identifier", "#", "[", "*"].includes(parser.peek().kind)) { async = true; key = parser.take(); }
       const generator = key.kind === "*";
@@ -266,7 +324,9 @@ export class StatementParser {
       const name = String(key.value);
       const memberKey = { type: "Identifier", name, ...(key.symbol ? { symbol: true } : {}), start: key.start, end: key.end };
       const identity = `${isStatic}:${name}`;
-      const previous = keys.get(identity);
+      const overloading = pendingOverloads.at(-1)?.identity === identity;
+      const previous = overloading ? undefined : keys.get(identity);
+      if (pendingOverloads.length && !overloading) parser.error(`Method '${pendingOverloads.at(-1).name}' has overloads but no body`, key.start);
       if (decorators.length && name.startsWith("#")) parser.error("Private class members cannot be decorated", memberStart);
       if (name === "#constructor") parser.error("Private constructors are not allowed", key.start);
       if (name.startsWith("#") && keys.has(`${!isStatic}:${name}`)) parser.error("Private names cannot be shared by static and instance members", key.start);
@@ -281,27 +341,47 @@ export class StatementParser {
         }
         const params = parser.parameters().items;
         if (kind === "get" && params.length || kind === "set" && (params.length !== 1 || params[0].type === "RestElement")) parser.error("Invalid accessor parameters", key.start);
-        const returnType = parser.annotation();
+        const returnType = parser.annotation(true);
+        if (kind !== "constructor" && flags.readonly) parser.error("Methods are not marked readonly", key.start);
+        // No body: an abstract method, or an overload of the method that follows.
+        if (parser.peek().kind !== "{" || flags.abstract) {
+          if (parser.peek().kind === "{") parser.error("An abstract method has no body", parser.peek().start);
+          const end = parser.lastEnd;
+          parser.eat(";");
+          const header = { type: "OverloadSignature", params, returnType, typeParameters: methodTypes, ...(async ? { async: true } : {}), start: memberStart, end };
+          if (flags.abstract) { abstractMembers.push({ ...header, type: "MethodDefinition", key: memberKey, static: false, kind, body: null, ...flags }); keys.set(identity, previous ? "accessors" : kind); }
+          else if (kind === "get" || kind === "set" || generator) parser.error("Expected a method body", parser.peek().start);
+          else pendingOverloads.push({ identity, name, header });
+          continue;
+        }
         if (kind === "constructor" && returnType) parser.error("Constructors cannot declare a return type", returnType.start);
         scanner.pos = parser.peek().start;
         const body = this.isolated(() => this.block(depth + 1, new Set(params.flatMap(patternBindings).map(binding => binding.id.name))));
-        members.push({ type: "MethodDefinition", key: memberKey, static: isStatic, kind, async, ...(generator ? { generator: true } : {}), params, returnType, typeParameters: methodTypes, ...(decorators.length ? { decorators } : {}), body, start: memberStart, end: body.end });
+        const overloads = pendingOverloads.splice(0).map(({ header }) => header);
+        members.push({ type: "MethodDefinition", ...flags, ...(overloads.length ? { overloads } : {}), key: memberKey, static: isStatic, kind, async, ...(generator ? { generator: true } : {}), params, returnType, typeParameters: methodTypes, ...(decorators.length ? { decorators } : {}), body, start: memberStart, end: body.end });
         parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
       } else {
         if (async || generator || kind !== "method" || methodTypes || name === "constructor") parser.error("Invalid class field", key.start);
         if (decorators.length && !isStatic) parser.error("Only static fields can be decorated", memberStart);
+        const optionalField = parser.eat("?");
+        if (optionalField && ["(", "<"].includes(parser.peek().kind)) parser.error(`Write an optional method as a field: ${name}?: () => void`, key.start);
+        const promised = !optionalField && parser.eat("!");
         const typeAnnotation = parser.annotation();
+        if ((optionalField || promised) && !typeAnnotation) parser.error(`'${name}${optionalField ? "?" : "!"}' needs a type`, key.start);
+        if (flags.abstract && !typeAnnotation) parser.error("An abstract field needs a type", key.start);
         const value = parser.eat("=") ? parser.expression() : null;
-        const end = value?.end ?? typeAnnotation?.end ?? key.end;
+        if (flags.abstract && value) parser.error("An abstract field has no value", value.start);
+        const end = value?.end ?? (typeAnnotation ? parser.lastEnd : key.end);
         if (!parser.eat(";") && parser.peek().kind !== "}" && !/[\r\n]/.test(scanner.src.slice(end, parser.peek().start))) parser.error("Expected a semicolon or newline after field", end);
-        members.push({ type: "PropertyDefinition", key: memberKey, static: isStatic, typeAnnotation, ...(decorators.length ? { decorators } : {}), value, start: memberStart, end });
+        (flags.abstract ? abstractMembers : members).push({ type: "PropertyDefinition", ...flags, ...(optionalField ? { optional: true } : {}), key: memberKey, static: isStatic, typeAnnotation, ...(decorators.length ? { decorators } : {}), value, start: memberStart, end });
         kind = "field";
       }
       keys.set(identity, previous ? "accessors" : kind);
     }
     const end = parser.expect("}").end;
+    if (pendingOverloads.length) scanner.error("NRS071", `Method '${pendingOverloads.at(-1).name}' has overloads but no body`, { start: pendingOverloads[0].header.start });
     scanner.pos = end;
-    return { type: "ClassDeclaration", id, typeParameters, superClass, superTypeArguments, members, start, end };
+    return { type: "ClassDeclaration", ...(abstract ? { abstract } : {}), ...(implementing.length ? { implements: implementing } : {}), ...(abstractMembers.length ? { abstractMembers } : {}), id, typeParameters, superClass, superTypeArguments, members, start, end };
   }
 
   importDeclaration(start, names) {
@@ -372,7 +452,7 @@ export class StatementParser {
     names.add("default");
     scanner.read(IDENTIFIER);
     this.trivia();
-    const named = /(?:async[ \t]+)?function[\s*]+[A-Za-z_$]|class\s+(?!extends\b)[A-Za-z_$]/y;
+    const named = /(?:async[ \t]+)?function[\s*]+[A-Za-z_$]|(?:abstract\s+)?class\s+(?!extends\b)[A-Za-z_$]/y;
     named.lastIndex = scanner.pos;
     if (named.test(scanner.src)) return { ...this.statement(true, depth, names), exportDefault: true, start };
     const init = this.initializer("default", start);
@@ -473,8 +553,12 @@ export class StatementParser {
         const { source, end } = this.moduleSource(start, "re-export");
         return { type: "ExportNamedDeclaration", specifiers, ...(named ? {} : { all: true }), source, exported: true, start, end };
       }
+      const typeList = /type\s*(?=\{)/y;
+      typeList.lastIndex = scanner.pos;
+      const typeOnly = typeList.test(scanner.src);
+      if (typeOnly) scanner.pos = typeList.lastIndex;
       if (scanner.peek() === "{") {
-        scanner.expect("{", "NRS078", "Expected named re-exports in braces");
+        scanner.expect("{", "NRS078", "Expected named exports in braces");
         const specifiers = [];
         this.trivia();
         while (scanner.peek() !== "}") {
@@ -486,27 +570,45 @@ export class StatementParser {
           let local = imported;
           this.trivia();
           const afterName = scanner.pos;
-          if (scanner.read(IDENTIFIER) === "as") local = this.name(names, scanner.pos);
-          else {
+          if (scanner.read(IDENTIFIER) === "as") {
+            this.trivia();
+            const localStart = scanner.pos;
+            if (scanner.read(IDENTIFIER) === "default") local = { type: "Identifier", name: "default", start: localStart, end: scanner.pos };
+            else { scanner.pos = localStart; local = this.name(new Set(), localStart); }
+          } else {
             scanner.pos = afterName;
             if (isDefault) scanner.error("NRS078", "Name the default re-export: default as name", { start: importedStart });
-            if (names.has(imported.name)) scanner.error("NRS070", `Duplicate declaration '${imported.name}'`, { start: imported.start });
-            names.add(imported.name);
           }
+          if (specifiers.some(other => other.local.name === local.name)) scanner.error("NRS070", `Duplicate declaration '${local.name}'`, { start: local.start });
           specifiers.push({ type: "ExportSpecifier", imported, local, start: imported.start, end: local.end });
           this.trivia();
           if (!scanner.eat(",")) break;
           this.trivia();
         }
-        scanner.expect("}", "NRS078", "Expected '}' after named re-exports");
+        scanner.expect("}", "NRS078", "Expected '}' after named exports");
+        const closed = scanner.pos;
         this.trivia();
-        if (scanner.read(IDENTIFIER) !== "from") scanner.error("NRS078", "Re-exports must name a module with 'from'", { start });
+        const flags = { ...(typeOnly ? { typeOnly } : {}), exported: true };
+        if (scanner.read(IDENTIFIER) !== "from") {
+          // Without a module the list exports names of this one.
+          if (specifiers.some(({ imported }) => imported.name === "default")) scanner.error("NRS078", "Only a module's own names can be listed; default is not one", { start });
+          scanner.pos = closed;
+          this.trivia();
+          const ended = scanner.eat(";");
+          if (!ended && !scanner.eof() && !/[\r\n]/.test(scanner.src.slice(closed, scanner.pos))) scanner.error("NRS078", "Expected 'from', a semicolon or a newline after named exports", { start: closed });
+          if (!ended) scanner.pos = closed;
+          return { type: "ExportNamedDeclaration", specifiers, source: null, ...flags, start, end: scanner.pos };
+        }
+        for (const { local } of typeOnly ? [] : specifiers) {
+          if (names.has(local.name)) scanner.error("NRS070", `Duplicate declaration '${local.name}'`, { start: local.start });
+          names.add(local.name);
+        }
         const { source, end } = this.moduleSource(start, "re-export");
-        return { type: "ExportNamedDeclaration", specifiers, source, exported: true, start, end };
+        return { type: "ExportNamedDeclaration", specifiers, source, ...flags, start, end };
       }
       const declarationStart = scanner.pos;
       const declarationKind = scanner.read(IDENTIFIER);
-      if (!["const", "function", "async", "type", "interface", "class", "enum", "default"].includes(declarationKind)) scanner.error("NRS078", "Only constants, functions, classes, enums and types can be exported", { start });
+      if (!["const", "function", "async", "type", "interface", "class", "abstract", "enum", "default"].includes(declarationKind)) scanner.error("NRS078", "Only constants, functions, classes, enums and types can be exported", { start });
       scanner.pos = declarationStart;
       if (declarationKind === "default") return this.defaultExport(start, depth, names);
       const declaration = this.statement(topLevel, depth, names);
@@ -515,6 +617,12 @@ export class StatementParser {
       return { ...declaration, exported: true, start };
     }
     if (kind === "class") return this.classDeclaration(start, depth, names);
+    if (kind === "abstract") {
+      const afterWord = scanner.pos;
+      this.trivia();
+      if (scanner.read(IDENTIFIER) === "class") return this.classDeclaration(start, depth, names, false, true);
+      scanner.pos = afterWord;
+    }
     if (kind === "type") {
       if (!topLevel) scanner.error("NRS080", "Type aliases are declared at module top level", { start });
       const id = this.name(new Set(), start);
@@ -612,19 +720,9 @@ export class StatementParser {
       this.trivia();
       scanner.expect("{", "NRS080", "Expected '{' for interface body");
       const bodyParser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
-      const properties = {};
-      while (bodyParser.peek().kind !== "}") {
-        const key = bodyParser.expect("identifier");
-        if (Object.hasOwn(properties, key.value)) bodyParser.error(`Duplicate interface property '${key.value}'`, key.start);
-        const optional = !!bodyParser.eat("?");
-        bodyParser.expect(":");
-        const { value: propValue } = readType(bodyParser);
-        Object.defineProperty(properties, key.value, { value: optional ? { kind: "union", members: [propValue, { kind: "undefined" }] } : propValue, enumerable: true });
-        if (!bodyParser.eat(",") && !bodyParser.eat(";")) break;
-      }
-      const closeEnd = bodyParser.expect("}").end;
+      const { value: members, end: closeEnd } = readMembers(bodyParser);
       scanner.pos = closeEnd;
-      const bodyAnnotation = { type: "TypeAnnotation", value: { kind: "object", properties }, start: start, end: closeEnd };
+      const bodyAnnotation = { type: "TypeAnnotation", value: members, start: start, end: closeEnd };
       return { type: "InterfaceDeclaration", id, ...(typeParameters ? { typeParameters } : {}), ...(extendsTypes.length ? { extends: extendsTypes } : {}), value: bodyAnnotation, start, end: scanner.pos };
     }
     if (kind === "input") {
@@ -663,7 +761,8 @@ export class StatementParser {
       this.trivia();
       const generator = scanner.eat("*");
       const id = this.name(names, start);
-      return this.functionRest(start, depth, id, async, "FunctionDeclaration", generator);
+      const first = this.functionRest(start, depth, id, async, "FunctionDeclaration", generator, true);
+      return first.type === "OverloadSignature" ? this.overloaded(first, start, depth, topLevel) : first;
     }
     const using = !async && this.using(kind, start, names);
     if (using) {
@@ -935,7 +1034,7 @@ export class StatementParser {
     const destructured = parser.destructuringAssignment();
     if (destructured) return destructured;
     const prefix = ["++", "--"].includes(parser.peek().kind) ? parser.take() : null;
-    const expression = parser.expression();
+    const expression = parser.asserted(parser.expression());
     if (!prefix && expression.type === "UpdateExpression") return expression.statement;
     const operator = prefix ?? parser.peek();
     let statement;

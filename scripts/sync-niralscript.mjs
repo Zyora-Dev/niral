@@ -24,6 +24,7 @@ const DEFAULT_REMOTE = "git@github-zyorabyte:Zyora-Dev/niralscript.git";
 const DIR_FILES = [
   "LICENSE",
   "README.md",
+  "algebra.js",
   "analysis.js",
   "check.js",
   "cli.js",
@@ -31,9 +32,11 @@ const DIR_FILES = [
   "contracts.js",
   "errors.js",
   "expressions.js",
+  "lib.js",
   "modules.js",
   "parser.js",
   "scanner.js",
+  "type-syntax.js",
   "types.js",
 ];
 // Mirrored as a whole directory. Without this the standalone repo's CI runs

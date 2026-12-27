@@ -1671,7 +1671,7 @@ test("NiralScript parses named module imports and exported declarations", () => 
   for (const script of [
     'import thing, from "./math.nrs"', 'import * from "./math.nrs"', 'import { default } from "./math.nrs"',
     'export default 1\nexport default 2', 'export state count = 0', 'export let count = 0',
-    'export { value }', 'function read() { import { value } from "./math.nrs" }',
+    'export { value } 1', 'function read() { import { value } from "./math.nrs" }',
     'function read() { export const value = 1 }',
     'import { base } from "./math.nrs" const answer = base',
   ]) assert.throws(() => parseNiralScript(script), { code: "NRS078" }, script);
@@ -2809,4 +2809,22 @@ test("import scanning reads statements, not text", async () => {
   assert.deepEqual(staticImports(code).map(({ specifier, importable }) => [specifier, importable]), [["./a.js", true], ["./b.js", true], ["./c.ts", true], ["pkg", false]]);
   assert.equal(rewriteImports('import a from "./a.ts"\nimport b from "b"', ({ importable }) => importable ? "./a.js" : null), 'import a from "./a.js"\nimport b from "b"');
   assert.equal(rewriteDynamicImports("import('./a.ts'); import(\"./keep.js\")", specifier => specifier === "./a.ts" ? "./a.js" : null), 'import("./a.js"); import("./keep.js")');
+});
+
+test("NiralScript hover shows the overloads of a function and what an interface holds", () => {
+  const source = 'interface Point { x: number, go(name: string): void }\nfunction read(a: string): string\nfunction read(a: number): number\nfunction read(a: string | number): string | number { return a }\nabstract class Base { abstract size(): number }\nconst value = read("a")\nconst point: Point | null = null';
+  const at = text => nrsHover(source, source.indexOf(text), "hover.nrs");
+  const overloads = /function read\(a: string\): string\nfunction read\(a: number\): number\n```/;
+  assert.match(at("read(a: string): string"), overloads);
+  assert.match(at('read("a")'), overloads);
+  assert.match(at("Point | null"), /interface Point \{ x: number, go\(name: string\): void \}/);
+  assert.match(at("implements") ?? nrsHover("implements", 0, "word.nrs"), /interface/);
+});
+
+test("NiralScript derives from a list or text that is updated from itself", () => {
+  for (const compile of [compileNiralScript, lowerNiralScript]) {
+    assert.doesNotThrow(() => compile("state rows = [1]\nfunction go() { rows = rows.filter(row => row > 1).concat([2]) }\nderive text = rows.map(row => row * 2).join()"));
+    assert.doesNotThrow(() => compile('state name = "a"\nfunction go() { name = name.trim() }\nderive short = name.slice(0, 1)'));
+    assert.throws(() => compile("state rows = [1]\nfunction go(given) { rows = given }\nderive text = rows.map(row => row * 2)"), { code: "NIRAL075" });
+  }
 });

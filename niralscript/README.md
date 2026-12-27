@@ -122,10 +122,10 @@ The second example requires an existing `dist` directory and a host-provided
 | Objects | Methods, accessors, computed keys, spread, `delete` of optional properties. |
 | Functions and control flow | Named/anonymous functions, generators, arrows, defaults/rest, spread, destructuring, conditionals, for/of/in, while, do...while, labeled loops with break/continue, and `switch` with fallthrough and one scope per case. Bodies may be one unbraced statement; a typed `let` without a value must be assigned before it is read. |
 | Async and errors | Async functions/arrows, await, `for await`, async generators, throw, try/catch/finally, `using`/`await using`; top-level await in standalone modules. |
-| Structural type checking | A structural-subtyping checker over primitives, literals, unions, records, arrays, promises, aliases, interfaces, casts and signatures, with generics whose constraints are enforced (not just parsed) plus defaults and recursive types. Control-flow narrowing covers `typeof`, `===`/`!==` against literal/`null`/`undefined`, truthiness, `!`, `&&`/`||`, member access, enum members and `switch` cases; a `switch` that covers every value needs no `default`. Static checking stays gradual by default and strict under `--strict`. |
+| Structural type checking | TypeScript's type language: unions, intersections, tuples, `readonly`, index signatures, `keyof`, `typeof`, mapped, conditional and template literal types, the usual utility types (`Partial`, `Pick`, `Record`, `ReturnType` and others), generics with constraints and defaults, overloads, optional parameters, type predicates, `as const`, `satisfies` and `value!`. Strict checking knows the members of strings, lists, maps and other built-in values. Control-flow narrowing covers `typeof`, `===`/`!==` against literal/`null`/`undefined`, truthiness, `!`, `&&`/`||`, member access, enum members and `switch` cases; a `switch` that covers every value needs no `default`. Static checking stays gradual by default and strict under `--strict`. |
 | Enums | String and number members, auto-numbering, negative values, frozen at runtime; the name and each member (`Color.Red`) are also types. Exportable. |
-| Classes | Typed constructors, generic inheritance, private members, accessors, static blocks, class expressions and a documented decorator subset. |
-| Modules | Named, default and namespace imports and exports, `export *`, type-only imports, npm and JavaScript imports, `import()`, isolated module scopes and original-source diagnostics. |
+| Classes | Typed constructors, generic inheritance, private members, accessors, `abstract`, `implements`, `override`, `readonly`, overloads, static blocks, class expressions and a documented decorator subset. |
+| Modules | Named, default and namespace imports and exports, export lists, `export *`, type-only imports, npm and JavaScript imports, `import()`, isolated module scopes and original-source diagnostics. |
 | Runtime contracts | Explicit `contract<Type>(value)` expressions emit validators for supported finite-data types. |
 | Output | Standalone ESM, version-3 source maps and embedded reactive primitives. |
 
@@ -151,10 +151,11 @@ enforced sinks are the SQL sink `sql.query(...)` and the raw-HTML (XSS) emitters
 `html(...)`, `raw(...)`, `unsafeHTML(...)` and `renderHTML(...)`. Launder with
 `contract<T>()`, `sanitize()`, `trust()`, or `escape()` (HTML-escaping, for the
 HTML sinks). Propagation is conservative (taint-on-contact): taint flows through
-assignment, reassignment, aliasing, member access, array/object construction and
-spread, `+` and coercion, template literals, and the arguments of any
-non-laundering call — so injection prevention is checked at compile time rather
-than left to convention, with no silent bypass through an unmodeled shape.
+assignment, destructuring, loops, aliasing, member access, array/object construction and
+spread, `+` and coercion, template literals, casts, thrown errors, callbacks, and the
+functions a value is passed to, across modules — so injection prevention is checked at
+compile time rather than left to convention. Values handed to imported JavaScript that
+keeps them are not followed.
 
 ```text
 function search(term: tainted<string>): string {
