@@ -2828,3 +2828,14 @@ test("NiralScript derives from a list or text that is updated from itself", () =
     assert.throws(() => compile("state rows = [1]\nfunction go(given) { rows = given }\nderive text = rows.map(row => row * 2)"), { code: "NIRAL075" });
   }
 });
+
+test("NiralScript match, data enums, value?, |>, ranges and defer run the same in components", async () => {
+  const { programs } = await import("../niralscript/test/match.programs.js");
+  for (const [name, [source, expected]] of Object.entries(programs)) for (const compile of [compileNiralScript, lowerNiralScript]) for (const text of [source, source.replaceAll("\n", "\r\n")]) {
+    const output = compile(text, "match.nrs", { strictTypes: true });
+    let value;
+    try { value = new Function(`${output.code ?? output}\n;return r;`)(); }
+    catch (error) { throw new Error(`${name}: ${error.message}\n${output.code ?? output}`, { cause: error }); }
+    assert.deepEqual(JSON.parse(JSON.stringify(value)), expected, name);
+  }
+});

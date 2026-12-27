@@ -13,7 +13,9 @@ export function emitContractValidator(type) {
     open.add(value);
     let body;
     const fail = expected => `throw new __ContractError(__path, ${JSON.stringify(expected)});`;
-    if (["string", "boolean", "number", "bigint"].includes(value.kind)) {
+    if (value.kind === "intersection" && value.distinct) {
+      body = `return ${generate(value.distinct, depth + 1)}(__value, __path);`;
+    } else if (["string", "boolean", "number", "bigint"].includes(value.kind)) {
       body = `if (typeof __value !== ${JSON.stringify(value.kind)}${value.kind === "number" ? " || !Number.isFinite(__value)" : ""}) { ${fail(value.kind)} } return __value;`;
     } else if (["null", "undefined"].includes(value.kind)) {
       body = `if (__value !== ${value.kind === "undefined" ? "void 0" : "null"}) { ${fail(value.kind)} } return __value;`;

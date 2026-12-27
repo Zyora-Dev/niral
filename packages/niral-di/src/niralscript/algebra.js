@@ -82,7 +82,7 @@ export function describe(value, seen = new Set()) {
     case "literal": return `${typeof value.value} literal ${typeof value.value === "bigint" ? `${value.value}n` : JSON.stringify(value.value)}`;
     case "template": return `\`${value.texts.map((text, index) => text + (value.types[index] ? `\${${show(value.types[index])}}` : "")).join("")}\``;
     case "union": return value.members.map(show).join(" | ");
-    case "intersection": return value.members.map(show).join(" & ");
+    case "intersection": return value.name ?? value.members.map(show).join(" & ");
     case "array": return `${value.readonly ? "readonly " : ""}(${show(value.element)})[]`;
     case "tuple": return `${value.readonly ? "readonly " : ""}[${value.elements.map(({ value: inner, optional, rest }) => `${rest ? "..." : ""}${show(inner)}${optional ? "?" : ""}`).join(", ")}]`;
     case "iterator": return `${value.async ? "AsyncIterable" : "Iterable"}<${show(value.element)}>`;

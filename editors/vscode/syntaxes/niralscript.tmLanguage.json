@@ -6,6 +6,8 @@
     { "name": "keyword.operator.niralscript", "match": "\\bcontract\\b(?=\\s*<)" },
     { "name": "keyword.declaration.niralscript", "match": "\\b(state|derive|input|type|interface|enum|class|constructor|static|extends|implements|abstract|override|readonly)\\b" },
     { "name": "keyword.operator.niralscript", "match": "\\b(keyof|infer|satisfies|asserts)\\b(?!\\s*[:=(])|(?<=[\\w)\\]}\"'`]\\s)as\\b" },
+    { "name": "keyword.control.niralscript", "match": "\\bmatch\\b(?=\\s*\\(.*\\{\\s*(//.*)?$)|\\bmatch\\b(?=\\s*\\(.*=>)|\\bdefer\\b(?=\\s*[A-Za-z_${])|\\bdistinct\\b(?=\\s+[A-Za-z_$({\\[])" },
+    { "name": "keyword.operator.niralscript", "match": "\\|>|(?<!\\.)\\.\\.=?(?!\\.)" },
     { "name": "storage.type.niralscript", "match": "\\b(number|string|boolean|bigint|symbol|unknown|any|void|never|Promise)\\b" },
     { "include": "source.js" }
   ]

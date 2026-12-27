@@ -85,7 +85,7 @@ test("using disposes in reverse, however the block ends", async () => {
   assert.deepEqual(await result('const bad = n => ({ [Symbol.dispose]() { throw new Error(n) } })\ntry { using a = bad("a")\n throw new Error("body") } catch (e) { return [e.name, e.error.message, e.suppressed.message] }'), ["SuppressedError", "a", "body"]);
   await same("const using = 1\nreturn using + 1");
   checksFail("using x = null", /needs a function or block/);
-  checksFail("function f() { switch (1) { case 1: using x = null } }", /needs a braced block/);
+  checksFail("function f() { switch (1) { case 1: using x = null } }", /need a braced block/);
 });
 
 test("derived values stay pure through the new syntax", () => {

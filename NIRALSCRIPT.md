@@ -592,6 +592,87 @@ binding to notify dependents. Template
 handlers remain ordinary Niral/JavaScript, outside this script analyzer. Parsing
 does not guarantee arbitrary expressions work on other targets.
 
+## Beyond JavaScript
+
+These have no equivalent in JavaScript or TypeScript. All compile to plain JavaScript.
+
+### Enums that carry data
+
+```text
+enum Shape { Circle(radius: number), Box(width: number, height: number), Empty }
+enum Result<T, E> { Ok(value: T), Err(error: E) }
+
+const shape: Shape = Shape.Circle(2)
+```
+
+A member with fields is a function that makes a frozen object, here
+`{ kind: "Circle", radius: 2 }`; one without is such an object. So values survive JSON,
+`contract<Shape>(data)` checks them, and `shape.kind === "Circle"` narrows them.
+`Shape.Circle` is also a type. Fields without a type are `unknown`. Members of such an enum take no `= value`,
+and a field cannot be called `kind`. `Result` is not built in; declare it once and import it.
+
+### match
+
+```text
+function area(shape: Shape): number {
+  return match (shape) {
+    Shape.Circle(r) => 3.14 * r * r,
+    Shape.Box(w, h) if w === h => w * w,
+    Shape.Box(w, h) => w * h,
+    Shape.Empty => 0,
+  }
+}
+const size = match (count) { 0 => "none", 1 | 2 => "few", 3..10 => "some", _ => "many" }
+```
+
+The first arm that fits gives the result. A pattern is a fixed value, a range of numbers,
+an enum member, a name that takes any value, or `_`. `|` joins patterns that give no names,
+and `if` adds a condition. `_` also skips a field. An arm is an expression, a `throw`, or a
+block, which gives nothing.
+
+Every value the type allows must have an arm, and an arm with a condition does not count.
+Otherwise it is NRS080, which names what is missing. Without a type to go by this is only
+asked under strict checking, unless the patterns all belong to one enum. A value that breaks
+its type and fits no arm throws a TypeError. `return`, `break` and `yield` cannot leave a
+match from an arm, but `await` works. `match` remains an ordinary name elsewhere.
+
+### value?
+
+```text
+function total(a: string, b: string): Result<number, string> {
+  const x = parse(a)?
+  const y = parse(b)?
+  return Result.Ok(x + y)
+}
+```
+
+`value?` ends a declaration, assignment, `return` or expression statement inside a function.
+If the value is `null`, `undefined`, an `Err` or a `None`, the function returns it as it is.
+Otherwise it gives the value, or the first field of an `Ok` or `Some`. It goes by those
+names, whatever enum they belong to. Strict checking wants a value that can fail and a
+function that may return the failure. Write `(await load())?` or `await load()?`; both wait first.
+
+### Distinct types
+
+```text
+type UserId = distinct string
+const id = "u1" as UserId
+```
+
+A `UserId` can be used as a string, but a string, or another distinct type, is not a
+`UserId`. Make one with `as`, or with `contract<UserId>(value)`, which checks the string.
+Nothing remains of it at runtime.
+
+### |>, ranges and defer
+
+- `value |> f |> g` is `g(f(value))`. It binds more loosely than any other operator but `?:`.
+  An arrow function after it needs parentheses, and its parameter takes the type of the value.
+- `0..n` is a list of the numbers from 0 up to but not including n, and `0..=n` includes it.
+  `for (const i of 0..n)` counts without making the list.
+- `defer statement` or `defer { ... }` runs when the block around it ends, however it ends,
+  the last one first. It may wait with `await`. It belongs in a function or block.
+- A line that starts with `.name`, `?.` or `|>` continues the one before it.
+
 ## Proposed Core
 
 Start with these constructs, without introducing a new markup syntax:

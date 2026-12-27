@@ -3,6 +3,7 @@
 import { checkNiralScript } from "./check.js";
 import { decoratorExpressions } from "./analysis.js";
 import { sourceLocation } from "./errors.js";
+import { awaits } from "./expressions.js";
 
 // Serialized into the module only when a decorator is present, so undecorated output is unchanged.
 const DECORATE = `const __decorate = (decorators, members, value, name) => {
@@ -35,6 +36,7 @@ let failed = false;
 let failure;
 const fail = error => { failure = failed ? Object.assign(new Error("An error was suppressed during disposal"), { name: "SuppressedError", error, suppressed: failure }) : error; failed = true; };
 return {
+defer(run) { entries.push([null, run]); },
 use(value, async) {
 if (value === null || value === undefined) return value;
 const dispose = async && value[Symbol.asyncDispose] || value[Symbol.dispose];
@@ -55,6 +57,46 @@ export const disposing = (body, name) => {
   const end = body.some(node => node.using === "async") ? `await ${name}.endAsync()` : `${name}.end()`;
   return [`const ${name} = ${name}r(); try {`, `} catch (__error) { ${name}.fail(__error); } finally { ${end}; }`];
 };
+
+// What a..b and value? stand on, given the prefix the output uses for its own names.
+// A value? that is null, undefined, an Err or a None has failed; an Ok or a Some holds
+// what succeeded in its first field.
+export const helperSource = (helpers, prefix) => [
+  helpers.has("range") ? `const ${prefix}range = (from, to, inclusive) => { if (to - from === Infinity) throw new RangeError("A range needs an end"); const list = []; for (let value = from; inclusive ? value <= to : value < to; value++) list.push(value); return list; };\n` : "",
+  helpers.has("attempt") ? `const ${prefix}failed = value => value === null || value === undefined || value.kind === "Err" || value.kind === "None";\nconst ${prefix}given = value => value.kind === "Ok" || value.kind === "Some" ? value[Object.keys(value).find(key => key !== "kind")] : value;\n` : "",
+].join("");
+
+// The object an enum compiles to. It is frozen, so an enum cannot be reassigned at
+// runtime the way the type system assumes it cannot. A member that carries data is a
+// function making { kind, ...data }, and one without is such an object.
+export const enumSource = node => `Object.freeze({${node.members.map(member => {
+  const key = JSON.stringify(member.key.name);
+  if (!node.data) return `${key}: ${JSON.stringify(member.value.value)}`;
+  const made = `Object.freeze({ kind: ${key}${member.fields.map((field, index) => `, ${JSON.stringify(field.name)}: __${index}`).join("")} })`;
+  return `${key}: ${member.fields.length ? `(${member.fields.map((_, index) => `__${index}`).join(", ")}) => ${made}` : made}`;
+}).join(", ")}})`;
+
+const constantSource = value => value === undefined ? "void 0" : typeof value === "bigint" ? `${value}n` : JSON.stringify(value);
+// The test that __match passes for a pattern, or null when everything does.
+export function patternTest(pattern, analysis) {
+  if (pattern.kind === "any") return null;
+  if (pattern.kind === "range") {
+    const [from, to] = [pattern.value.left, pattern.value.right].map(node => analysis.constantOf(node).value);
+    return `typeof __match === "number" && __match >= ${from} && __match ${pattern.value.inclusive ? "<=" : "<"} ${to}`;
+  }
+  const variant = analysis.variantOf(pattern.value);
+  return variant ? `__match?.kind === ${JSON.stringify(variant.key.name)}` : `__match === ${constantSource(analysis.constantOf(pattern.value).value)}`;
+}
+// The names a pattern gives, each with where in __match its value is.
+export function patternNames(pattern, analysis) {
+  const fields = pattern.kind === "member" && analysis.variantOf(pattern.value)?.fields;
+  return (pattern.names ?? []).flatMap((id, index) => id ? [[id, fields ? `__match[${JSON.stringify(fields[index].name)}]` : "__match"]] : []);
+}
+export const matchTest = (arm, analysis) => {
+  const tests = arm.patterns.map(pattern => patternTest(pattern, analysis));
+  return tests.includes(null) ? null : tests.map(test => tests.length > 1 ? `(${test})` : test).join(" || ");
+};
+export const MATCH_FAILED = `throw new TypeError("No arm of this match fits the value");`;
 
 // The import statements for names that come from npm packages and JavaScript files.
 export function externalImports(externals, nameOf) {
@@ -103,6 +145,8 @@ function vlq(value) {
   return encoded;
 }
 
+// Statements that `value?` can end.
+const ATTEMPTING = new Set(["VariableDeclaration", "AssignmentStatement", "ReturnStatement", "ExpressionStatement"]);
 const DERIVATION_BUDGET = 16;
 // Duplicating a cheap derive at its reference sites removes a cell hop per read; the
 // cap keeps the bytes that buys bounded when a derive is read from many places.
@@ -206,8 +250,16 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
     quasis.forEach((quasi, index) => { write(quasi.value.raw, quasi); if (!quasi.tail) { write("${"); emit(expressions[index]); write("}"); } });
     write("`");
   }
+  const attempts = new Map();
   function emit(node, terminate = true) {
     if (!node) return;
+    const attempted = ATTEMPTING.has(node.type) && [node.init, node.right, node.argument, node.expression].find(child => child?.type === "PropagateExpression");
+    if (attempted && !attempts.has(attempted)) {
+      const name = `__try${attempted.start}`;
+      attempts.set(attempted, name);
+      write(`const ${name} = (`, attempted); emit(attempted.argument); write(`);\nif (__failed(${name})) return ${name};\n`);
+      if (node.type === "ExpressionStatement") return;
+    }
     switch (node.type) {
       case "Identifier": {
         const binding = references.get(node) ?? declarations.get(node.start);
@@ -224,13 +276,9 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
       case "TypeAliasDeclaration":
       case "InterfaceDeclaration": break;
       case "EnumDeclaration":
-        // Frozen, so an enum cannot be reassigned at runtime the way the type
-        // system assumes it cannot. The name goes through emit() so it picks up
-        // the same renaming its references do.
+        // The name goes through emit() so it picks up the same renaming its references do.
         write("const ", node); emit(node.id);
-        write(` = Object.freeze({${node.members.map(member =>
-          `${JSON.stringify(member.key.name)}: ${JSON.stringify(member.value.value)}`
-        ).join(", ")}});`);
+        write(` = ${enumSource(node)};`);
         break;
       case "ExportNamedDeclaration":
         if (!node.external && node.source && !node.typeOnly) node.specifiers.forEach((specifier, index) => {
@@ -309,7 +357,30 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
         const [open, close] = disposing(node.body, "__disposal");
         write("{\n" + open, node); joined(node.body, "\n"); write("\n" + close + "}"); break;
       }
+      case "PropagateExpression": write(`__given(${attempts.get(node)})`, node); break;
+      case "RangeExpression": write("__range(", node); emit(node.left); write(", "); emit(node.right); write(node.inclusive ? ", true)" : ")"); break;
+      case "DeferStatement": write(`__disposal.defer(${node.using === "async" ? "async " : ""}() => `, node); emit(node.body); write(");"); break;
+      case "MatchExpression": {
+        const async = awaits(node.arms);
+        write(async ? "(await (async (__match) => {" : "((__match) => {", node);
+        for (const arm of node.arms) {
+          const test = matchTest(arm, analysis);
+          write(test ? `\nif (${test}) {` : "\n{", arm);
+          for (const [id, from] of patternNames(arm.patterns[0], analysis)) { write(" const "); emit(id); write(` = ${from};`); }
+          if (arm.guard) { write(" if ("); emit(arm.guard); write(")"); }
+          if (arm.body.type === "BlockStatement") { write(" { "); emit(arm.body); write(" return; }"); }
+          else if (arm.body.type === "ThrowStatement") { write(" "); emit(arm.body); }
+          else { write(" return ("); emit(arm.body); write(");"); }
+          write(" }");
+        }
+        write(`\n${node.arms.some(arm => !arm.guard && matchTest(arm, analysis) === null) ? "" : MATCH_FAILED}})(`); emit(node.subject); write(async ? "))" : ")");
+        break;
+      }
       case "ForOfStatement":
+        if (node.right.type === "RangeExpression" && !node.await) {
+          write("for (let __at = ", node); emit(node.right.left); write(", __end = "); emit(node.right.right);
+          write(`; __at ${node.right.inclusive ? "<=" : "<"} __end; __at++) { ${node.kind} `); emit(node.id); write(" = __at; "); emit(node.body); write(" }"); break;
+        }
       case "ForInStatement":
         write(`for ${node.await ? "await " : ""}(${node.kind} `, node); emit(node.id); write(node.type === "ForInStatement" ? " in " : " of "); emit(node.right); write(") "); emit(node.body); break;
       case "ForStatement":
@@ -435,6 +506,7 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
   const hasInputs = kinds.has("input");
   for (const line of externalImports(analysis.externals, identifier)) write(line + "\n");
   if (analysis.disposes) write(disposer("__disposalr"));
+  if (analysis.helpers.size) write(helperSource(analysis.helpers, "__"));
   if (members.length) write(`const __createRuntime = () => { let revision = 0; return {\n${members.map(name => RUNTIME[name].toString()).join(",\n")}\n}; };\n`);
   if (analysis.classes.some(node => decoratorExpressions(node).length)) write(DECORATE);
   write(`export ${analysis.topLevelAwait ? "async " : ""}function createInstance(__inputs = {}, __globals = {}, __runtime = ${members.length ? "__createRuntime()" : "null"}) {\n`);

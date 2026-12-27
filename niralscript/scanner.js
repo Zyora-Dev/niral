@@ -107,12 +107,18 @@ function skipToken(scanner, previous) {
   return /\s/.test(char) ? previous : char;
 }
 
+const CONTINUATION = /(?:\s|\/\/[^\r\n]*(?=[\r\n]))+(?=\|>|\?\.|\.[A-Za-z_$#])/y;
 export function readExpressionStatement(scanner, stopAtBlock = false) {
   const start = scanner.pos;
   const closers = [];
   let previous = "";
   while (!scanner.eof()) {
     const char = scanner.peek();
+    // A line that starts with .name, ?. or |> carries on the one before it.
+    if (closers.length === 0 && previous && (char === "\n" || char === "\r")) {
+      CONTINUATION.lastIndex = scanner.pos;
+      if (CONTINUATION.test(scanner.src)) { scanner.pos = CONTINUATION.lastIndex; continue; }
+    }
     if (closers.length === 0 && (char === ";" || char === "\n" || char === "\r" || stopAtBlock && char === "}")) break;
     if ("([{".includes(char)) closers.push({ close: { "(": ")", "[": "]", "{": "}" }[char], start: scanner.pos });
     else if (")]}".includes(char)) {

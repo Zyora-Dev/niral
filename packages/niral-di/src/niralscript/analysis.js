@@ -13,6 +13,8 @@ const FUNCTION_LIKE = new Set(["FunctionDeclaration", "FunctionExpression", "Arr
 const SCOPE_LIKE = new Set(["FunctionDeclaration", "FunctionExpression", "ArrowFunctionExpression", "ClassDeclaration", "ClassExpression", "MethodDefinition"]);
 const INVOCATIONS = new Set(["CallExpression", "NewExpression"]);
 const EFFECT_NODES = new Set(["CallExpression", "NewExpression", "MemberExpression", "AssignmentStatement"]);
+// Expressions whose value is, or keeps hold of, one of the values inside them.
+const HOLDERS = ["ConditionalExpression", "LogicalExpression", "ArrayExpression", "ObjectExpression", "Property", "SpreadElement", "AwaitExpression", "MatchExpression", "PropagateExpression"];
 // What a value defined by way of itself is, before its other sources are looked at.
 const ITSELF = "itself";
 const RECEIVERS = new Set(["ThisExpression", "Super"]);
@@ -48,9 +50,12 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
   const catches = [];
   const throws = [];
   const switches = [];
+  const matches = [];
   // Imports that stay imports in the output: npm packages and JavaScript files.
   const externals = [];
   let disposes = false;
+  // Which small functions the output needs: "range" for a..b, "attempt" for value?.
+  const helpers = new Set();
   const defaultSources = [];
   const ambient = new Map([...globals].map(name => [name, { name, kind: "global" }]));
   const root = { parent: { bindings: ambient }, bindings: new Map(), depth: 0, async: topLevelAwait };
@@ -137,7 +142,18 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       if (scope.depth === 0) awaited = true;
     }
     if (node.type === "YieldExpression" && !scope.generator) fail("NRS072", "yield is only valid inside a generator, written function* name() { ... }", node);
+    if (node.type === "YieldExpression" && scope.matching) fail("NRS072", "yield cannot be used inside match; yield what the match gives", node);
     if (node.type === "UpdateExpression") return statement(node.statement, scope);
+    if (node.type === "MatchExpression") return matching(node, scope);
+    if (node.type === "RangeExpression") helpers.add("range");
+    if (node.type === "PropagateExpression") {
+      helpers.add("attempt");
+      const { member } = scope.receiver ?? {};
+      if (scope.generator) fail("NRS072", "? cannot be used in a generator, which has no result to return early", node);
+      if (member && scope.owner === member.body && (member.type === "StaticBlock" || ["constructor", "set"].includes(member.kind))) fail("NRS072", "? needs a function that can return what failed", node);
+      expression(node.argument, scope, deferred);
+      return;
+    }
     if (RECEIVERS.has(node.type)) {
       if (!scope.receiver) fail("NRS072", `${node.type === "Super" ? "super" : "this"} is only valid in a class member`, node);
       if (node.type === "Super" && !scope.receiver.declaration?.superClass) fail("NRS072", "super requires a base class", node);
@@ -249,6 +265,24 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
     for (const node of nodes) statement(node, scope);
   }
 
+  // Each arm is a scope of its own, holding the names its pattern gives.
+  function matching(node, scope) {
+    matches.push(node);
+    expression(node.subject, scope, false);
+    const inherited = { depth: scope.depth, owner: scope.owner, async: scope.async, generator: scope.generator, receiver: scope.receiver, matching: true };
+    for (const arm of node.arms) {
+      const inner = { parent: scope, bindings: new Map(), ...inherited, range: [arm.start, arm.end] };
+      for (const pattern of arm.patterns) {
+        if (pattern.kind === "member" || pattern.value?.type === "Identifier") expression(pattern.value, scope, false);
+        (pattern.names ?? []).forEach((id, index) => { if (id) declareName(id, "const", inner, pattern.end, { type: "MatchBinding", match: node, arm, pattern, index }, false, []); });
+      }
+      if (arm.guard) expression(arm.guard, inner, false);
+      if (arm.body.type === "BlockStatement") block(arm.body, inner);
+      else if (arm.body.type === "ThrowStatement") statement(arm.body, inner);
+      else expression(arm.body, inner, false);
+    }
+  }
+
   // `export { name, other as alias }` for names the module declares or imports.
   function exportList(node, nodes, scope) {
     scope.listed ??= new Map();
@@ -268,7 +302,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
   }
 
   function block(node, scope, functionScope = false, params = [], flags = {}, receiver = functionScope ? null : scope.receiver) {
-    const inner = { parent: scope, bindings: new Map(), depth: scope.depth + Number(functionScope), owner: functionScope ? node : scope.owner, async: functionScope ? !!flags.async : scope.async, generator: functionScope ? !!flags.generator : scope.generator, receiver, range: functionScope ? [flags.start ?? node.start, node.end] : [node.start, node.end] };
+    const inner = { parent: scope, bindings: new Map(), depth: scope.depth + Number(functionScope), owner: functionScope ? node : scope.owner, async: functionScope ? !!flags.async : scope.async, generator: functionScope ? !!flags.generator : scope.generator, matching: !functionScope && scope.matching, receiver, range: functionScope ? [flags.start ?? node.start, node.end] : [node.start, node.end] };
     for (const param of params) declare(param, "parameter", inner);
     parameterDefaults(params, inner);
     body(node.body, inner);
@@ -351,7 +385,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
                 states = construction(node.left, states, nested);
                 return new Set([...states, ...construction(node.right, states, nested)]);
               }
-              if (["ForStatement", "ForOfStatement", "ForInStatement", "WhileStatement", "DoWhileStatement", "TryStatement", "SwitchStatement"].includes(node.type)) {
+              if (["ForStatement", "ForOfStatement", "ForInStatement", "WhileStatement", "DoWhileStatement", "TryStatement", "SwitchStatement", "MatchExpression"].includes(node.type)) {
                 for (const child of children(node)) construction(child, states, true);
                 return states;
               }
@@ -380,7 +414,9 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
         loops.push(node);
         const inner = { parent: scope, bindings: new Map(), depth: scope.depth, owner: scope.owner, async: scope.async, generator: scope.generator, receiver: scope.receiver };
         declare(node.id, node.kind, inner, node.right.end, node);
-        expression(node.right, inner, false);
+        // A range that is only counted through needs no list.
+        if (node.type === "ForOfStatement" && !node.await && node.right.type === "RangeExpression") { expression(node.right.left, inner, false); expression(node.right.right, inner, false); }
+        else expression(node.right, inner, false);
         parameterDefaults([node.id], inner);
         block(node.body, inner);
         break;
@@ -388,6 +424,10 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       case "ForStatement": {
         const inner = { parent: scope, bindings: new Map(), depth: scope.depth, owner: scope.owner, async: scope.async, generator: scope.generator, receiver: scope.receiver };
         for (const child of node.init?.type === "StatementList" ? node.init.body : [node.init]) if (child?.type === "VariableDeclaration") declare(child.id, child.kind, inner, child.end, child);
+        for (const part of [node.init, node.update].flatMap(part => part?.type === "StatementList" ? part.body : [part])) {
+          const value = part?.init ?? part?.right ?? part?.expression;
+          if (value?.type === "PropagateExpression") fail("NRS072", "? cannot be used in the header of a for loop", value);
+        }
         if (node.init) statement(node.init, inner);
         expression(node.test, inner, false);
         if (node.update) statement(node.update, inner);
@@ -409,6 +449,10 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
         break;
       case "LabeledStatement":
         statement(node.body, scope);
+        break;
+      case "DeferStatement":
+        disposes = true;
+        block(node.body, { ...scope, generator: false });
         break;
       case "IfStatement":
         expression(node.test, scope, false);
@@ -528,7 +572,14 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
         return [node.left, node.right];
       case "ConditionalExpression":
         return [node.test, node.consequent, node.alternate];
+      case "MatchExpression":
+        return [node.subject, ...node.arms.flatMap(arm => [...arm.patterns.filter(pattern => pattern.kind === "member").map(pattern => pattern.value), arm.guard, arm.body].filter(Boolean))];
+      case "RangeExpression":
+        return [node.left, node.right];
+      case "DeferStatement":
+        return [node.body];
       case "UnaryExpression":
+      case "PropagateExpression":
       case "AwaitExpression":
       case "ContractExpression":
       case "SpreadElement":
@@ -687,6 +738,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
     if (node.type === type) return [node];
     if (node.type === "ThisExpression") return type === "ObjectExpression" ? [classContexts.get(node)?.object].filter(Boolean) : [];
     if (node.type === "ConditionalExpression") return [node.consequent, node.alternate].flatMap(child => literalsOf(child, type, seen));
+    if (node.type === "MatchExpression") return node.arms.flatMap(arm => literalsOf(arm.body, type, seen));
     if (node.type === "LogicalExpression") return [node.left, node.right].flatMap(child => literalsOf(child, type, seen));
     if (node.type === "CallExpression") { const fn = callable(node.callee); return fn ? returnValues(fn).flatMap(value => literalsOf(value, type, seen)) : []; }
     if (node.type === "MemberExpression") {
@@ -746,6 +798,10 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
   for (const [pattern, value] of defaultSources) parameterSource(pattern, value);
   collectAccessors(program);
   const argumentSources = new Map(calls.map(call => [call, call.arguments.flatMap(argument => argument.type === "SpreadElement" ? argument.argument.type === "ArrayExpression" ? argument.argument.elements : [{ type: "MemberExpression", object: argument.argument, computed: false }] : [argument])]));
+  for (const binding of bindings) {
+    const { type, match, pattern } = declarations.get(binding) ?? {};
+    if (type === "MatchBinding") addSource(binding, pattern.kind === "any" ? match.subject : { type: "MemberExpression", object: match.subject, computed: false });
+  }
   for (const loop of loops) parameterSource(loop.id, { type: "MemberExpression", object: loop.right, computed: false });
   for (const handler of catches) for (const thrown of throws) parameterSource(handler.param, thrown.argument);
   const callbackValues = new Map();
@@ -812,6 +868,10 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
         if (SCOPE_LIKE.has(node.type)) return;
         if (node.type === "ReturnStatement") {
           if (node.argument) values.push(node.argument);
+          if (node.argument?.type !== "PropagateExpression") return;
+        }
+        if (node.type === "PropagateExpression") {
+          values.push(node.argument);
           return;
         }
         for (const child of children(node)) collect(child);
@@ -842,7 +902,33 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
     if (node?.type !== "MemberExpression") return null;
     const key = node.computed ? node.property.value : node.property.name;
     const member = enumOf(node.object)?.members.find(member => member.key.name === key);
-    return member ? { value: member.value.value } : null;
+    return member?.value ? { value: member.value.value } : null;
+  }
+  // The member of an enum that carries data which an expression names, such as Result.Ok.
+  function variantOf(node) {
+    node = unwrap(node);
+    if (node?.type !== "MemberExpression" || node.computed) return null;
+    const declaration = enumOf(node.object);
+    return declaration?.data ? declaration.members.find(member => member.key.name === node.property.name) ?? null : null;
+  }
+  for (const node of matches) {
+    const handled = new Set();
+    let last = null;
+    for (const arm of node.arms) {
+      if (last) fail("NRS072", "This arm is never reached; the one before it matches every value", arm);
+      for (const pattern of arm.patterns) {
+        if (pattern.kind === "any") { if (!arm.guard) last = arm; continue; }
+        if (pattern.kind === "range") continue;
+        const variant = variantOf(pattern.value);
+        const constant = constantOf(pattern.value);
+        if (!variant && !constant) fail("NRS072", "A pattern is a fixed value, an enum member, a name or _", pattern);
+        if (pattern.names && !variant) fail("NRS072", "Only an enum member that carries data gives names", pattern);
+        if (pattern.names && pattern.names.length !== variant.fields.length) fail("NRS072", `'${variant.key.name}' carries ${variant.fields.length} value${variant.fields.length === 1 ? "" : "s"}; name each of them, or write _ for one you do not need`, pattern);
+        const key = variant ? `variant:${variant.key.name}` : `${typeof constant.value}:${constant.value}`;
+        if (handled.has(key)) fail("NRS072", `Duplicate pattern '${program.source.slice(pattern.start, pattern.end).trim()}'; an earlier arm already handles this value`, pattern);
+        if (!arm.guard) handled.add(key);
+      }
+    }
   }
   for (const node of switches) {
     const handled = new Set();
@@ -893,6 +979,10 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       }
     } else if (node.type === "CallExpression") {
       const callee = unwrap(node.callee);
+      if (variantOf(callee)) for (const value of node.arguments) {
+        const origin = readOnlyOrigin(value, new Set(seen));
+        if (origin) return origin;
+      }
       if (callee.type === "MemberExpression" && !callee.computed) {
         if (["slice", "concat", "filter", "find", "at"].includes(callee.property.name)) {
           const origin = readOnlyOrigin(callee.object, new Set(seen));
@@ -932,7 +1022,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       }
       return readOnlyOrigin(node.object, seen);
     }
-    else if (["ConditionalExpression", "LogicalExpression", "ArrayExpression", "ObjectExpression", "Property", "SpreadElement", "AwaitExpression"].includes(node.type)) {
+    else if (HOLDERS.includes(node.type)) {
       for (const child of held(node)) {
         const origin = readOnlyOrigin(child, new Set(seen));
         if (origin) return origin;
@@ -960,7 +1050,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
         if (own === "string" && TEXT_METHODS.has(callee.property.name)) return own;
       }
     }
-    if (node.type === "ArrayExpression") return "array";
+    if (node.type === "ArrayExpression" || node.type === "RangeExpression") return "array";
     // With g or y a regular expression remembers where it stopped, so using it twice differs.
     if (node.type === "RegExpLiteral") return /[gy]/.test(node.flags) ? null : "regexp";
     if (node.type === "TemplateLiteral" || (node.type === "Literal" && typeof node.value === "string")) return "string";
@@ -986,6 +1076,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
         for (const value of returnValues(fn)) origins(value, seen);
       }
       const callee = unwrap(node.callee);
+      if (variantOf(callee)) for (const value of node.arguments) origins(value, seen);
       if (callee.type === "MemberExpression" && !callee.computed && ["map", "filter", "slice", "concat", "find", "at", "reduce"].includes(callee.property.name)) {
         origins(callee.object, seen);
         for (const value of node.arguments) origins(value, seen);
@@ -997,7 +1088,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       }
       return seen;
     }
-    if (["ConditionalExpression", "LogicalExpression", "ArrayExpression", "ObjectExpression", "Property", "SpreadElement", "AwaitExpression"].includes(node.type)) {
+    if (HOLDERS.includes(node.type)) {
       for (const child of held(node)) origins(child, seen);
       return seen;
     }
@@ -1016,6 +1107,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
       return binding?.kind === "global" && pure.has(binding.name);
     }
     if (node.type !== "MemberExpression" || node.computed) return false;
+    if (variantOf(node)) return true;
     const object = unwrap(node.object);
     const binding = resolved.get(object);
     const aliases = origins(object);
@@ -1175,7 +1267,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
     if (node.type === "Identifier") {
       const binding = resolved.get(node);
       const currentPosition = binding?.scope?.depth === 0 ? position : active.get(binding?.scope?.owner);
-      if (initializedPatternReads.has(node)) return;
+      if (initializedPatternReads.has(node) || declarations.get(binding)?.type === "MatchBinding") return;
       if (currentPosition !== undefined && !["function", "parameter"].includes(binding.kind)) {
         if (binding.end > currentPosition) fail("NRS074", `Call reads '${binding.name}' before initialization`, node);
         if (binding.kind === "derive" && !seen.has(binding)) {
@@ -1198,7 +1290,7 @@ export function analyzeNiralScript(program, { globals = [], moduleGlobals = glob
     for (const node of module.body) initialized(node, node.start);
   }
   const importedBinding = (name, owner) => (owner === program ? root : modules.get(owner.filename))?.bindings.get(name) ?? null;
-  const analysis = { importedBinding, bindings, references, root, imports, arrows, resolved, declarations, classes, classContexts, classOf, memberOf, constructorOf, baseOf, enumOf, constantOf, namespaced, externals, disposes, isStaticReceiver, topLevelAwait: awaited };
+  const analysis = { importedBinding, bindings, references, root, imports, arrows, resolved, declarations, classes, classContexts, classOf, memberOf, constructorOf, baseOf, enumOf, constantOf, variantOf, matches, namespaced, externals, disposes, helpers, isStaticReceiver, topLevelAwait: awaited };
   checkTypes(program, analysis, { strictTypes, taintSources, taintExportedParams });
   return analysis;
 }

@@ -4,9 +4,10 @@ import { isPrivatePath, isServableFile } from "../server/security.js";
 import { parseNiralScript as parseLanguage, analyzeNiralScript, NiralScriptError } from "../../niralscript/parser.js";
 import { linkNiralScript } from "../../niralscript/modules.js";
 import { sourceLocation } from "../../niralscript/errors.js";
+import { awaits } from "../../niralscript/expressions.js";
 import { typeAnnotations, walk, hasTypeSyntax } from "../../niralscript/types.js";
 import { decoratorExpressions } from "../../niralscript/analysis.js";
-import { disposer, disposing, externalImports } from "../../niralscript/compile.js";
+import { disposer, disposing, enumSource, externalImports, helperSource, matchTest, MATCH_FAILED, patternNames } from "../../niralscript/compile.js";
 import { NiralError } from "./errors.js";
 
 // Only inlined when the component actually declares a decorator.
@@ -155,16 +156,37 @@ function emitProgram(program, options, direct) {
     return output + program.source.slice(cursor, end);
   }
 
+  // `value?` ends a statement: work it out first, and return it if it failed.
+  function attempted(node) {
+    const found = ["VariableDeclaration", "AssignmentStatement", "ReturnStatement", "ExpressionStatement"].includes(node.type) && [node.init, node.right, node.argument, node.expression].find(child => child?.type === "PropagateExpression");
+    return found ? `const __nrsTry${found.start} = (${source(found.argument)}\n); if (__nrsfailed(__nrsTry${found.start})) return __nrsTry${found.start};\n` : "";
+  }
+
+  // match (value) { ... } as a function called there and then, which tries each arm in turn.
+  function matched(node) {
+    const async = awaits(node.arms) ? "async " : "";
+    const arms = node.arms.map(arm => {
+      const test = matchTest(arm, analysis);
+      const names = patternNames(arm.patterns[0], analysis).map(([id, from]) => ` const ${source(id)} = ${from};`).join("");
+      const body = arm.body.type === "BlockStatement" ? `{ ${emit(arm.body)} return; }` : arm.body.type === "ThrowStatement" ? emit(arm.body) : `return (${source(arm.body)}\n);`;
+      return `${test ? `if (${test}) ` : ""}{${names}${arm.guard ? ` if (${source(arm.guard)}\n)` : ""} ${body} }`;
+    });
+    if (!node.arms.some(arm => !arm.guard && matchTest(arm, analysis) === null)) arms.push(MATCH_FAILED);
+    return `${async ? "(await " : ""}(${async}(__match) => {\n${arms.join("\n")}\n})(${source(node.subject)}\n)${async ? ")" : ""}`;
+  }
+
   function emit(node) {
+    return attempted(node) + emitted(node);
+  }
+  function emitted(node) {
+    if (node.type === "ExpressionStatement" && node.expression.type === "PropagateExpression") return "";
     switch (node.type) {
+      case "DeferStatement":
+        return `__nrsDisposal.defer(${node.using === "async" ? "async " : ""}() => ${emit(node.body)});`;
       case "TypeAliasDeclaration": return "";
       case "InterfaceDeclaration": return "";
       case "EnumDeclaration":
-        // Frozen, so an enum cannot be reassigned at runtime the way the type
-        // system assumes it cannot.
-        return `const ${source(node.id)} = Object.freeze({${node.members.map(member =>
-          `${JSON.stringify(member.key.name)}: ${JSON.stringify(member.value.value)}`
-        ).join(", ")}});`;
+        return `const ${source(node.id)} = ${enumSource(node)};`;
       case "ImportDeclaration":
       case "ExportNamedDeclaration":
         if (node.typeOnly || node.external || !node.source) return "";
@@ -221,6 +243,7 @@ function emitProgram(program, options, direct) {
         return `{${open}${node.bare ? body(node, node.start, node.end) : body(node, node.start + 1, node.end - 1)}${close}}`;
       }
       case "ForOfStatement":
+        if (node.right.type === "RangeExpression" && !node.await) return `for (let __nrsAt = (${source(node.right.left)}\n), __nrsEnd = (${source(node.right.right)}\n); __nrsAt ${node.right.inclusive ? "<=" : "<"} __nrsEnd; __nrsAt++) { ${node.kind} ${source(node.id)} = __nrsAt; ${emit(node.body)} }`;
         return `for ${node.await ? "await " : ""}(${node.kind} ${source(node.id)} of ${source(node.right)}\n) ${emit(node.body)}`;
       case "ForInStatement":
         return `for (${node.kind} ${source(node.id)} in ${source(node.right)}\n) ${emit(node.body)}`;
@@ -277,23 +300,29 @@ function emitProgram(program, options, direct) {
   walk(program, node => {
     if (node.type === "FunctionExpression") replacements.push(node.body);
     if (node.mark) edits.push({ ...node.mark, text: "" });
+    if (["MatchExpression", "RangeExpression"].includes(node.type) || node.pipe) replacements.push(node);
+    if (node.type === "PropagateExpression") edits.push({ start: node.start, end: node.end, text: `__nrsgiven(__nrsTry${node.start})` });
     if (node.type === "UpdateExpression" && direct && references.get(node.statement.left.start)?.kind === "state") replacements.push(node);
     if (node.type === "ImportExpression" && node.external) edits.push({ start: node.argument.start, end: node.argument.end, text: JSON.stringify(node.external) });
   });
   if (typed) walk(program, node => { if (node.type === "CastExpression") replacements.push(node); });
+  edits.sort((left, right) => left.start - right.start || right.end - left.end);
   replacements.sort((left, right) => (left.end - left.start) - (right.end - right.start));
   for (const node of replacements) {
     const text = node.type === "ContractExpression"
       ? `${analysis.contracts.get(node)}(${source(node.argument)}\n)`
       : node.type === "CastExpression" ? source(node.expression)
       : node.type === "UpdateExpression" ? updated(node)
+      : node.type === "MatchExpression" ? matched(node)
+      : node.type === "RangeExpression" ? `__nrsrange((${source(node.left)}\n), (${source(node.right)}\n)${node.inclusive ? ", true" : ""})`
+      : node.pipe ? `(${source(node.callee)}\n)(${source(node.arguments[0])}\n)`
       : emit(node);
     edits.push({ start: node.start, end: node.end, text });
     edits.sort((left, right) => left.start - right.start || right.end - left.end);
   }
   const decorated = analysis.classes.some(node => decoratorExpressions(node).length);
   const imports = externalImports(analysis.externals, name);
-  return { imports, code: [...(direct ? [] : imports), ...(analysis.disposes ? [disposer("__nrsDisposalr")] : []), ...(decorated ? [DECORATE] : []), ...(program.modules ?? []).map(emit), body(program, program.start, program.end)].join("\n"), signals, writable, props };
+  return { imports, code: [...(direct ? [] : imports), ...(analysis.disposes ? [disposer("__nrsDisposalr")] : []), ...(analysis.helpers.size ? [helperSource(analysis.helpers, "__nrs")] : []), ...(decorated ? [DECORATE] : []), ...(program.modules ?? []).map(emit), body(program, program.start, program.end)].join("\n"), signals, writable, props };
 }
 
 export function compileNiralScript(code, filename = "<anonymous>", options = {}) {

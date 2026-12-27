@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright 2026 ZyoraLabs. Runtime Library Exception applies — see LICENSE.
 import { Scanner, readExpressionStatement, RESERVED_WORDS } from "./scanner.js";
-import { parseExpression, ExpressionParser, patternBindings } from "./expressions.js";
+import { awaits, parseExpression, ExpressionParser, patternBindings } from "./expressions.js";
 import { readMembers, readType, readTypeParameters, typeReadCount } from "./type-syntax.js";
 
 export { NiralScriptError } from "./errors.js";
@@ -486,6 +486,8 @@ export class StatementParser {
 
   statement(topLevel, depth, names) {
     const scanner = this.scanner;
+    // Whether a function surrounds this statement, for `value?` to return from.
+    this.inside = depth > 0;
     const start = scanner.pos;
     if (scanner.peek() === "@") {
       const parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
@@ -631,9 +633,13 @@ export class StatementParser {
       const typeParameters = readTypeParameters(genericParser);
       if (typeParameters) { scanner.pos = typeParameters.end; this.trivia(); }
       scanner.expect("=", "NRS080", "Expected '=' after type name");
-      const parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
       const annotationStart = scanner.pos;
-      const { value, end } = readType(parser);
+      this.trivia();
+      // type UserId = distinct string: a string that no other string can stand in for.
+      const distinct = scanner.read(/distinct[ \t]+(?!extends\b)(?=[A-Za-z_$({["'`\d])/y) !== null;
+      const parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
+      let { value, end } = readType(parser);
+      if (distinct) value = { kind: "distinct", name: id.name, target: value, start: annotationStart };
       scanner.pos = end;
       scanner.eat(";");
       return { type: "TypeAliasDeclaration", id, ...(typeParameters ? { typeParameters } : {}), value: { type: "TypeAnnotation", value, start: annotationStart, end }, start, end: scanner.pos };
@@ -642,6 +648,13 @@ export class StatementParser {
       if (!topLevel) scanner.error("NRS080", "Enums are declared at module top level", { start });
       const id = this.name(names ?? new Set(), start);
       this.trivia();
+      let typeParameters = null;
+      if (scanner.peek() === "<") {
+        const parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
+        typeParameters = readTypeParameters(parser);
+        scanner.pos = typeParameters.end;
+        this.trivia();
+      }
       scanner.expect("{", "NRS080", "Expected '{' after enum name");
 
       const members = [];
@@ -664,7 +677,27 @@ export class StatementParser {
 
         this.trivia();
         let value;
+        if (scanner.peek() === "(") {
+          // A member that carries data: Ok(value: T).
+          const parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
+          parser.take();
+          const fields = [];
+          while (parser.peek().kind !== ")") {
+            const name = parser.expect("identifier");
+            if (name.value === "kind" || fields.some(field => field.name === name.value)) scanner.error("NRS080", name.value === "kind" ? "'kind' already tells which member a value is; choose another name" : `Duplicate field '${name.value}'`, { start: name.start });
+            const typeAnnotation = parser.annotation();
+            fields.push({ type: "EnumField", name: name.value, ...(typeAnnotation ? { typeAnnotation } : {}), start: name.start, end: typeAnnotation?.end ?? name.end });
+            if (!parser.eat(",")) break;
+          }
+          scanner.pos = parser.expect(")").end;
+          members.push({ type: "EnumMember", key: keyNode, fields, value: null, start: memberStart, end: scanner.pos });
+          this.trivia();
+          if (!scanner.eat(",") && scanner.peek() !== "}") scanner.error("NRS080", "Expected ',' or '}' after an enum member", { start: scanner.pos });
+          continue;
+        }
+        let written = false;
         if (scanner.eat("=")) {
+          written = true;
           this.trivia();
           const valueStart = scanner.pos;
           const parser = new ExpressionParser(scanner.src, scanner.filename, scanner.pos, scanner.src.length);
@@ -687,7 +720,7 @@ export class StatementParser {
           nextAuto += 1;
         }
 
-        members.push({ type: "EnumMember", key: keyNode, value, start: memberStart, end: scanner.pos });
+        members.push({ type: "EnumMember", key: keyNode, value, ...(written ? { written } : {}), start: memberStart, end: scanner.pos });
         this.trivia();
         if (!scanner.eat(",") && scanner.peek() !== "}") {
           scanner.error("NRS080", "Expected ',' or '}' after an enum member", { start: scanner.pos });
@@ -696,7 +729,13 @@ export class StatementParser {
 
       if (members.length === 0) scanner.error("NRS080", "Enum needs at least one member", { start });
       scanner.eat(";");
-      return { type: "EnumDeclaration", id, members, start, end: scanner.pos };
+      if (!members.some(member => member.fields)) {
+        if (typeParameters) scanner.error("NRS080", "Only an enum whose members carry data takes type parameters", { start: typeParameters.start });
+        return { type: "EnumDeclaration", id, members, start, end: scanner.pos };
+      }
+      const numbered = members.find(member => member.written);
+      if (numbered) scanner.error("NRS080", "An enum whose members carry data gives none of them a value", { start: numbered.start });
+      return { type: "EnumDeclaration", id, data: true, ...(typeParameters ? { typeParameters } : {}), members: members.map(member => ({ ...member, value: null, fields: member.fields ?? [] })), start, end: scanner.pos };
     }
     if (kind === "interface") {
       if (!topLevel) scanner.error("NRS080", "Interfaces are declared at module top level", { start });
@@ -763,6 +802,12 @@ export class StatementParser {
       const id = this.name(names, start);
       const first = this.functionRest(start, depth, id, async, "FunctionDeclaration", generator, true);
       return first.type === "OverloadSignature" ? this.overloaded(first, start, depth, topLevel) : first;
+    }
+    if (kind === "defer" && /[ \t]+(?=[A-Za-z_$])|[ \t]*(?=\{)/y[Symbol.match](scanner.src.slice(scanner.pos))) {
+      if (topLevel) scanner.error("NRS072", "defer needs a function or block, whose end is when it runs", { start });
+      const body = this.isolated(() => this.branch(0));
+      this.inside = depth > 0;
+      return { type: "DeferStatement", body, using: awaits(body) ? "async" : "sync", start, end: body.end };
     }
     const using = !async && this.using(kind, start, names);
     if (using) {
@@ -857,7 +902,7 @@ export class StatementParser {
     }
     if (kind === "break" || kind === "continue") {
       if (kind === "continue" ? !this.loopDepth : !this.loopDepth && !this.switchDepth) {
-        scanner.error("NRS072", kind === "continue" ? "continue is only valid inside a loop" : "break is only valid inside a loop or switch", { start });
+        scanner.error("NRS072", kind === "continue" ? "continue is only valid inside a loop" : this.arm ? "A match arm cannot break out of a loop; let the match give a value and test that" : "break is only valid inside a loop or switch", { start });
       }
       const keywordEnd = scanner.pos;
       this.trivia();
@@ -974,7 +1019,7 @@ export class StatementParser {
           if (!scanner.eat(";")) body.push(...[this.statement(false, depth, names)].flat());
         }
         const disposed = body.find(node => node.using);
-        if (disposed) scanner.error("NRS072", "using in a case needs a braced block, whose end is when it disposes", { start: disposed.start });
+        if (disposed) scanner.error("NRS072", "using and defer in a case need a braced block, whose end is when they run", { start: disposed.start });
         cases.push({ type: "SwitchCase", test, body, start: caseStart, end: scanner.pos });
       }
       this.switchDepth--;
@@ -991,10 +1036,15 @@ export class StatementParser {
       return { type: "ThrowStatement", argument, start, end: scanner.pos };
     }
     if (kind === "return") {
-      if (!depth) scanner.error("NRS072", "Return is only valid inside a function", { start });
+      if (!depth) scanner.error("NRS072", this.arm ? "A match arm cannot return from the function; let the match give a value and return that" : "Return is only valid inside a function", { start });
       const argumentStart = scanner.pos;
       const raw = readExpressionStatement(scanner, true);
-      const argument = this.empty(raw) ? null : parseExpression(scanner.src, scanner.filename, argumentStart, scanner.pos);
+      let argument = null;
+      if (!this.empty(raw)) {
+        const parser = new ExpressionParser(scanner.src, scanner.filename, argumentStart, scanner.pos);
+        argument = parser.propagated(parser.expression(), true);
+        parser.expect("eof");
+      }
       scanner.eat(";");
       return { type: "ReturnStatement", argument, start, end: scanner.pos };
     }
@@ -1043,11 +1093,12 @@ export class StatementParser {
       if (!["Identifier", "MemberExpression"].includes(expression.type)) scanner.error("NRS072", "Invalid assignment target", { start });
       for (let target = expression; target && ["MemberExpression", "CallExpression"].includes(target.type); target = target.object ?? target.callee) if (target.optional) scanner.error("NRS072", "Optional chains cannot be assignment targets", { start });
       const update = ["++", "--"].includes(operator.kind);
-      const right = update ? { type: "Literal", value: 1, start: operator.start, end: operator.end } : parser.expression();
+      const right = update ? { type: "Literal", value: 1, start: operator.start, end: operator.end } : operator.kind === "=" ? parser.propagated(parser.expression(), this.inside) : parser.expression();
       statement = { type: "AssignmentStatement", left: expression, operator: update ? operator.kind === "++" ? "+=" : "-=" : operator.kind, ...(update ? { update: true } : {}), right };
     } else {
-      if (!["CallExpression", "NewExpression", "AwaitExpression", "YieldExpression", "ImportExpression"].includes(expression.type)) scanner.error("NRS072", "Only calls, construction, await, yield and assignments are expression statements", { start });
-      statement = { type: "ExpressionStatement", expression };
+      if (!["CallExpression", "NewExpression", "AwaitExpression", "YieldExpression", "ImportExpression", "MatchExpression"].includes(expression.type)) scanner.error("NRS072", "Only calls, construction, await, yield and assignments are expression statements", { start });
+      statement = { type: "ExpressionStatement", expression: parser.propagated(expression, this.inside) };
+      if (statement.expression !== expression) return { ...statement, start, end: statement.expression.end };
     }
     return { ...statement, start, end: Math.max(expression.end, statement.right?.end ?? expression.end) };
   }
@@ -1063,7 +1114,7 @@ export class StatementParser {
     const text = readExpressionStatement(scanner, true);
     if (this.empty(text)) scanner.error("NRS070", `Expected an initializer for '${name}'`, { start });
     const parser = new ExpressionParser(scanner.src, scanner.filename, expressionStart, scanner.pos);
-    const expression = parser.expression();
+    const expression = parser.propagated(parser.expression(), this.inside);
     if (list && parser.peek().kind === ",") scanner.pos = parser.peek().start;
     else parser.expect("eof");
     return { ...expression, raw: scanner.src.slice(expressionStart, scanner.pos), start: expressionStart, end: scanner.pos };
