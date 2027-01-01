@@ -37,6 +37,7 @@
   },
   "scripts": {
     "prepare:docs": "node apps/docs/prepare.server.js",
+    "build:docs": "node apps/docs/prepare.server.js && node bin/niral.js build apps/docs",
     "sync:niralscript": "node scripts/sync-niralscript.mjs",
     "vendor:di": "node scripts/vendor-di.js",
     "check:di": "node scripts/vendor-di.js --check && node scripts/bundle-di-compilers.js --check",

@@ -29,7 +29,12 @@ const SH_RULES = [
   [/^\s*niral\b|\bniral\b/m, "r"],
   [/NIRAL_[A-Z_]+/, "n"],
 ];
-const RULES = { js: JS_RULES, jsx: JS_RULES, ts: JS_RULES, json: JS_RULES, html: HTML_RULES, niral: HTML_RULES, sh: SH_RULES, bash: SH_RULES };
+const NRS_RULES = [
+  ...JS_RULES.slice(0, 2),
+  [/\b(?:state|derive|input|match|enum|type|interface|abstract|override|readonly|implements|distinct|defer|static|as|satisfies|keyof|infer)\b(?!\s*[:=(,)])|\bmatch\b(?=\s*\()/, "k"],
+  ...JS_RULES.slice(3),
+];
+const RULES = { nrs: NRS_RULES, js: JS_RULES, jsx: JS_RULES, ts: JS_RULES, json: JS_RULES, html: HTML_RULES, niral: HTML_RULES, sh: SH_RULES, bash: SH_RULES };
 
 export function highlight(code, lang) {
   const rules = RULES[lang];

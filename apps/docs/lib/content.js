@@ -80,6 +80,162 @@ console.log(counter.values.count);       // 3
 node --enable-source-maps consumer.mjs
 \`\`\`
 
+## Language tour
+
+The [playground](/niralscript#playground) and Niral run everything on this page.
+The \`niralscript\` package on npm is still version 0.1.1, which has none of the
+syntax in this tour and only part of the types.
+
+### Everyday JavaScript
+
+Most JavaScript works as you know it, including \`switch\`, generators, regular
+expressions, destructuring, optional chaining, tagged templates and \`for await\`.
+
+\`\`\`nrs
+enum Color { Red, Green = "g", Blue = "b" }
+
+function name(color: Color): string {
+  switch (color) {
+    case Color.Red: return "red"
+    case Color.Green: return "green"
+    case Color.Blue: return "blue"
+  }
+}
+
+const words = "one, two,three"
+  .split(/,\\s*/)
+  .map(word => word.toUpperCase())
+\`\`\`
+
+- A \`switch\` that covers every value needs no \`default\`. Leave one out and the error names it.
+- A line that starts with \`.name\`, \`?.\` or \`|>\` continues the line before it.
+- \`==\`, \`var\` and assignments used as values are not supported.
+
+### Modules
+
+\`\`\`nrs
+import { format } from "date-fns"
+import { clamp } from "./math.js"
+
+const limit = 10
+function fit(value: number): number { return clamp(value, 0, limit) }
+
+export { limit, fit as fitToLimit }
+export type Fit = typeof fit
+\`\`\`
+
+Besides \`.nrs\` files you can import JavaScript files and npm packages. Their values are
+typed \`any\`. Relative paths need the file extension. Niral components can import \`.js\`
+files but not npm packages, which a browser cannot load without a bundler.
+
+### Types
+
+The type language follows TypeScript: unions and intersections, tuples, \`readonly\`,
+\`keyof\`, \`typeof\`, mapped, conditional and template literal types, overloads, type
+predicates, \`as const\`, \`satisfies\`, and utility types such as \`Partial\`, \`Pick\`,
+\`Omit\`, \`Record\` and \`ReturnType\`.
+
+\`\`\`nrs
+interface Shape { readonly name: string, area(): number }
+type Point = [x: number, y?: number]
+type Options = Partial<Record<"width" | "height", number>>
+
+abstract class Base implements Shape {
+  abstract readonly name: string
+  abstract area(): number
+  label(): string { return \`\${this.name}: \${this.area()}\` }
+}
+
+class Square extends Base {
+  override readonly name = "square"
+  side: number
+  constructor(side: number) { super(); this.side = side }
+  override area(): number { return this.side ** 2 }
+}
+
+const label = new Square(3).label()
+\`\`\`
+
+Checking is gradual unless you ask for \`--strict\`. Strict checking also refuses
+\`text * 2\`, members that do not exist and misspelled properties.
+
+### match
+
+\`match\` gives a value, and every value its subject can have needs an arm.
+
+\`\`\`nrs
+function size(count: number): string {
+  return match (count) {
+    0 => "none",
+    1 | 2 => "few",
+    3..10 => "some",
+    n if n < 0 => \`\${n} is not a count\`,
+    _ => "many",
+  }
+}
+\`\`\`
+
+\`return\` and \`break\` cannot leave a \`match\` from inside an arm.
+
+### Enums that carry data, and value?
+
+\`\`\`nrs
+enum Result<T, E> { Ok(value: T), Err(error: E) }
+
+function parse(text: string): Result<number, string> {
+  const n = Number(text)
+  return n === n ? Result.Ok(n) : Result.Err(\`\${text} is not a number\`)
+}
+
+function add(a: string, b: string): Result<number, string> {
+  const x = parse(a)?
+  const y = parse(b)?
+  return Result.Ok(x + y)
+}
+
+const message = match (add("1", "2")) {
+  Result.Ok(value) => \`total \${value}\`,
+  Result.Err(error) => error,
+}
+\`\`\`
+
+\`value?\` at the end of a statement returns from the function early when the value is
+\`null\`, \`undefined\`, an \`Err\` or a \`None\`. Otherwise it gives what succeeded.
+\`Result\` is not built in: declare it once and import it.
+
+### Distinct types, pipes, ranges and defer
+
+\`\`\`nrs
+type UserId = distinct string
+const id = "u1" as UserId
+
+const twice = (n: number): number => n * 2
+const six = 3 |> twice
+
+const log: string[] = []
+function work(): void {
+  defer log.push("closed")
+  for (const i of 0..3) { log.push(\`step \${i}\`) }
+}
+work()
+\`\`\`
+
+- A \`UserId\` can be used as a string, but no other string can be used as a \`UserId\`.
+- \`value |> f\` is \`f(value)\`.
+- \`0..3\` stops before 3, and \`0..=3\` includes it.
+- \`defer\` runs when the block around it ends, however it ends.
+
+### Derived values
+
+A derived value may call the read-only methods of anything its types say is a list,
+text, number, map or set.
+
+\`\`\`nrs
+input prices: number[]
+derive total = prices.reduce((sum, price) => sum + price, 0)
+derive label = prices.map(price => price.toFixed(2)).join(", ")
+\`\`\`
+
 ## Command reference
 
 \`\`\`text
@@ -142,9 +298,8 @@ argument. Host integration must preserve immediate reads and instance isolation.
 
 ## Types and external data
 
-Gradual annotations check primitives, unions, records, arrays, aliases,
-interfaces, function signatures, generics and recursive types. Annotations are
-erased: they do not validate external data at runtime.
+Annotations are erased: they do not validate external data at runtime. Ask for that
+with \`contract\`.
 
 \`\`\`text
 type Order = { quantity: number, note?: string }
@@ -155,7 +310,8 @@ export function readOrder(candidate: unknown): Order {
 \`\`\`
 
 Explicit contracts copy valid data and throw NRS081 with a field path on invalid
-data. They do not coerce values. Recursive, class, function, promise and unknown
+data. They do not coerce values. Tuples, records with any key, enums that carry data and
+distinct types can be checked too. Recursive, class, function, promise and unknown
 schemas cannot become runtime contracts.
 
 ## Integrations and license

@@ -1,9 +1,11 @@
 <script>
+  import { createPlayground } from "../lib/playground.js"
   const icons = "https://cdn.jsdelivr.net/npm/lucide-static@0.468.0/icons/"
   const examples = {
     counter: 'state count: number = 2\nderive doubled: number = count * 2\n\nexport function main(): number {\n  count += 1\n  print("Count:", count)\n  return doubled\n}',
     collections: 'const items: number[] = [1, 2, 3]\n\nexport function main() {\n  items.push(4)\n  const doubled = items.map(value => value * 2)\n  print("Doubled:", doubled)\n  return items.reduce((total, value) => total + value, 0)\n}',
     async: 'async function double(value: number): Promise<number> {\n  return value * 2\n}\n\nexport async function main(): Promise<number> {\n  const result = await double(21)\n  print("Resolved:", result)\n  return result\n}',
+    match: 'enum Result { Ok(value: number), Err(error: string) }\n\nfunction half(n: number): Result {\n  return n % 2 === 0 ? Result.Ok(n / 2) : Result.Err(n + " is odd")\n}\n\nfunction quarter(n: number): Result {\n  const first = half(n)?\n  return half(first)\n}\n\nexport function main() {\n  for (const n of 6..=8) {\n    print(n, match (quarter(n)) {\n      Result.Ok(value) => "quarter is " + value,\n      Result.Err(error) => error,\n    })\n  }\n}',
     types: 'state items: number[] = [1, 2]\n\nitems.push("wrong")\n\nexport function main() {\n  return items\n}'
   }
   let selected = $state("counter")
@@ -17,20 +19,14 @@
   let runner
   let alive = true
   onMount(() => {
-    import("/lib/playground.js").then(({ createPlayground }) => {
+    runner = createPlayground(result => {
       if (!alive) return
-      runner = createPlayground(result => {
-        if (result.output !== undefined) output = result.output
-        if (result.code !== undefined) code = result.code
-        if (result.status !== undefined) status = result.status
-        if (result.busy !== undefined) busy = result.busy
-      })
-      ready = true
-    }).catch(() => {
-      if (!alive) return
-      status = "Error"
-      output = "Playground failed to load. Reload and try again."
+      if (result.output !== undefined) output = result.output
+      if (result.code !== undefined) code = result.code
+      if (result.status !== undefined) status = result.status
+      if (result.busy !== undefined) busy = result.busy
     })
+    ready = true
   })
   onDestroy(() => { alive = false; runner?.stop() })
   function run() { if (ready && !busy) runner.run(source) }
@@ -63,6 +59,7 @@
         <option value="counter">Reactive counter</option>
         <option value="collections">Collections</option>
         <option value="async">Async functions</option>
+        <option value="match">Match and enums</option>
         <option value="types">Type checking</option>
       </select>
       <div class="actions">

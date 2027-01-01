@@ -1,3 +1,5 @@
+import { compilerWorker } from "./playground-compiler.js";
+
 export function createPlayground(update) {
   let dispose = () => {};
   let generation = 0;
@@ -23,7 +25,7 @@ export function createPlayground(update) {
     const arm = (duration, message) => { clearTimeout(timer); timer = setTimeout(() => finish(message), duration); };
     update({ busy: true, status: "Compiling", output: "", code: "" });
     try {
-      compiler = new Worker("/playground/compile-worker.js", { type: "module" });
+      compiler = new Worker(compilerWorker, { type: "module" });
       arm(10000, "Compiler failed to load. Reload and try again.");
       compiler.onerror = event => { event.preventDefault(); finish("Compiler worker failed to load."); };
       compiler.onmessage = ({ data }) => {

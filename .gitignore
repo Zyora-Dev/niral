@@ -4,6 +4,7 @@ dist/
 .niral/
 apps/docs/playground/compiler/
 apps/docs/lib/playground-sandbox.json
+apps/docs/lib/playground-compiler.js
 
 # runtime data — sqlite databases, sessions, jobs (never commit user data)
 data/

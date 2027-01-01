@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { cpSync, mkdtempSync, rmSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -44,8 +44,8 @@ test("docs middleware rejects missing and inherited slugs and canonicalizes guid
 test("prepared playground compiler executes runtime contracts without dependencies", async () => {
   const directory = mkdtempSync(join(tmpdir(), "niral-contract-playground-"));
   try {
-    preparePlayground(directory);
-    const compiler = await import(pathToFileURL(join(directory, "playground/compiler/compile.js")).href);
+    const prepared = preparePlayground(directory);
+    const compiler = await import(pathToFileURL(join(prepared.directory, "compile.js")).href);
     const output = compiler.compileNiralScript('function read(candidate: unknown) { return contract<{ amount: number }>(candidate) }');
     const module = await import("data:text/javascript;base64," + Buffer.from(output.code).toString("base64"));
     const instance = module.createInstance();
@@ -54,6 +54,25 @@ test("prepared playground compiler executes runtime contracts without dependenci
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("the playground gets every compiler file, in a folder of its own version", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "niral-playground-files-"));
+  try {
+    const { version, directory: compiled, files } = preparePlayground(directory);
+    for (const file of files.filter(name => name !== "worker.js")) {
+      assert.equal(readFileSync(join(compiled, file), "utf8"), readFileSync(new URL(`../niralscript/${file}`, import.meta.url), "utf8"), file);
+    }
+    assert.match(readFileSync(join(compiled, "worker.js"), "utf8"), /from "\.\/compile\.js"/);
+    const { compilerWorker } = await import(pathToFileURL(join(directory, "lib/playground-compiler.js")).href);
+    assert.equal(compilerWorker, `/playground/compiler/${version}/worker.js`);
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+});
+
+test("every example in the NiralScript guide compiles under strict checking", () => {
+  const examples = [...PAGES.niralscript.body.matchAll(/```nrs\n([\s\S]*?)```/g)].map(([, source]) => source);
+  assert.ok(examples.length >= 7);
+  for (const source of examples) assert.doesNotThrow(() => compileNiralScript(source, "guide.nrs", { strictTypes: true, globals: ["Number"] }), source);
 });
 
 test("all sitemap pages expose complete SEO in initial HTML", async () => {
@@ -244,7 +263,7 @@ test("all sitemap pages expose complete SEO in initial HTML", async () => {
       assert.match(await page.locator("#playground-code").innerText(), /createInstance/);
       await page.getByRole("tab", { name: "JavaScript", exact: true }).press("ArrowLeft");
       assert.equal(await page.getByRole("tab", { name: "Output", exact: true }).getAttribute("aria-selected"), "true");
-      for (const [example, expected] of [["collections", "Doubled: [2,4,6,8]\n10"], ["async", "Resolved: 42\n42"], ["types", "NRS080"]]) {
+      for (const [example, expected] of [["collections", "Doubled: [2,4,6,8]\n10"], ["async", "Resolved: 42\n42"], ["match", "6 3 is odd\n7 7 is odd\n8 quarter is 2"], ["types", "NRS080"]]) {
         await page.locator("#playground-example").selectOption(example);
         await runButton.click();
         await page.waitForFunction(() => ["Completed", "Error"].includes(document.querySelector("#playground .status").textContent));
@@ -257,12 +276,12 @@ test("all sitemap pages expose complete SEO in initial HTML", async () => {
       assert.match(await page.locator("#playground-output").innerText(), /<img/);
       let release;
       const delayed = new Promise(accept => { release = accept; });
-      await page.route("**/playground/compile-worker.js", async route => { await delayed; await route.continue().catch(() => {}); });
+      await page.route("**/playground/compiler/*/worker.js", async route => { await delayed; await route.continue().catch(() => {}); });
       await runButton.click();
       await page.getByRole("button", { name: "Stop execution" }).click();
       assert.equal(await page.locator("#playground .status").innerText(), "Stopped");
       release();
-      await page.unroute("**/playground/compile-worker.js");
+      await page.unroute("**/playground/compiler/*/worker.js");
       await page.locator("#playground-example").selectOption("counter");
       await page.getByRole("button", { name: "Reset example" }).click();
       assert.equal(await page.locator("#playground-output").innerText(), "");
