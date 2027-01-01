@@ -184,6 +184,8 @@ test("checking time grows with the program, not with how its values build on eac
     "const v0 = 1\n" + repeat(40, index => `const v${index + 1} = v${index} + v${index}`),
     'const r = "a"' + ".trim()".repeat(40),
     "function f<T>(x: T): T { return x }\nconst r = " + "f(".repeat(40) + "1" + ")".repeat(40),
+    "state d0: number[] = [1]\n" + repeat(300, index => `derive d${index + 1} = d${index}.map(x => x + 1)`),
+    `enum E { ${Array.from({ length: 200 }, (_, index) => `M${index}(a: number)`).join(", ")} }\nfunction f(e: E): number { return match (e) { ${Array.from({ length: 200 }, (_, index) => `E.M${index}(a) => a`).join(", ")} } }`,
   ];
   const started = performance.now();
   for (const source of programs) checksOk(source, strict);

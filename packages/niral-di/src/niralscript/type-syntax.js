@@ -66,9 +66,12 @@ function readParameters(parser) {
   return params;
 }
 
+// What such a type can begin with; a comment may hide the rest.
+const PREDICATE = /asserts\b|[A-Za-z_$][\w$]*\s*(?:is\b|\/)/y;
 // `x is T`, `asserts x` and `asserts x is T`, which only a return type may be.
 function readResult(parser) {
-  const predicate = attempt(parser, () => {
+  PREDICATE.lastIndex = parser.peek().start;
+  const predicate = !PREDICATE.test(parser.scanner.src) ? null : attempt(parser, () => {
     const asserts = parser.peek().value === "asserts" && !!parser.take();
     const param = parser.expect("identifier").value;
     if (!sameLine(parser) || !word(parser, "is")) {

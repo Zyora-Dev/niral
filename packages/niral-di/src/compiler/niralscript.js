@@ -7,7 +7,7 @@ import { sourceLocation } from "../niralscript/errors.js";
 import { awaits } from "../niralscript/expressions.js";
 import { typeAnnotations, walk, hasTypeSyntax } from "../niralscript/types.js";
 import { decoratorExpressions } from "../niralscript/analysis.js";
-import { disposer, disposing, enumSource, externalImports, helperSource, matchTest, MATCH_FAILED, patternNames } from "../niralscript/compile.js";
+import { deferring, disposer, FINALLY, finallyOf, disposing, enumSource, externalImports, helperSource, matchHead, matchTest, MATCH_FAILED, patternNames } from "../niralscript/compile.js";
 import { NiralError } from "./errors.js";
 
 // Only inlined when the component actually declares a decorator.
@@ -90,12 +90,7 @@ export function emitNiralScript(program, options = {}) {
 function emitProgram(program, options, direct) {
   const pureGlobals = ["Number", "String", "Boolean", "parseInt", "parseFloat", "isNaN", "isFinite", "Number.isFinite", "Number.isInteger", "Number.isNaN", "Array.isArray",
     ..."abs ceil floor round trunc max min pow sqrt cbrt sign exp log log2 log10 sin cos tan asin acos atan atan2 hypot".split(" ").map(name => `Math.${name}`)];
-  const pureMethods = {
-    array: ["slice", "concat", "includes", "indexOf", "lastIndexOf", "join", "at", "map", "filter", "find", "findIndex", "some", "every", "forEach", "reduce"],
-    string: ["slice", "substring", "includes", "indexOf", "lastIndexOf", "startsWith", "endsWith", "trim", "trimStart", "trimEnd", "toLowerCase", "toUpperCase", "charAt", "charCodeAt", "at", "split", "replace", "replaceAll", "match", "search", "padStart", "padEnd", "repeat", "normalize", "localeCompare", "codePointAt"],
-    regexp: ["test", "exec"],
-  };
-  const analysis = analyzeNiralScript(program, { globals: [...GLOBALS, ...(options.globals ?? [])], moduleGlobals: GLOBALS, reserved: options.reserved, pureGlobals, pureMethods, strictTypes: options.strictTypes, taintSources: options.taintSources, taintExportedParams: options.taintExportedParams });
+  const analysis = analyzeNiralScript(program, { globals: [...GLOBALS, ...(options.globals ?? [])], moduleGlobals: GLOBALS, reserved: options.reserved, pureGlobals, strictTypes: options.strictTypes, taintSources: options.taintSources, taintExportedParams: options.taintExportedParams });
   const processReference = analysis.references.find(reference => reference.binding.kind === "global" && reference.binding.name === "process");
   if (processReference) throw new NiralError("NIRAL044", "process is server-only; client code cannot read environment variables", sourceLocation(program, processReference.node));
   const typed = hasTypeSyntax(program);
@@ -172,7 +167,7 @@ function emitProgram(program, options, direct) {
       return `${test ? `if (${test}) ` : ""}{${names}${arm.guard ? ` if (${source(arm.guard)}\n)` : ""} ${body} }`;
     });
     if (!node.arms.some(arm => !arm.guard && matchTest(arm, analysis) === null)) arms.push(MATCH_FAILED);
-    return `${async ? "(await " : ""}(${async}(__match) => {\n${arms.join("\n")}\n})(${source(node.subject)}\n)${async ? ")" : ""}`;
+    return `${async ? "(await " : ""}(${async}(__match) => {${matchHead(node, analysis)}\n${arms.join("\n")}\n})(${source(node.subject)}\n)${async ? ")" : ""}`;
   }
 
   function emit(node) {
@@ -182,7 +177,7 @@ function emitProgram(program, options, direct) {
     if (node.type === "ExpressionStatement" && node.expression.type === "PropagateExpression") return "";
     switch (node.type) {
       case "DeferStatement":
-        return `__nrsDisposal.defer(${node.using === "async" ? "async " : ""}() => ${emit(node.body)});`;
+        return deferring(node, "__nrsDisposal")?.join(`${node.using === "async" ? "async " : ""}() => ${emit(node.body)}`) ?? "let __nrsDisposalfailed; try {";
       case "TypeAliasDeclaration": return "";
       case "InterfaceDeclaration": return "";
       case "EnumDeclaration":
@@ -212,7 +207,7 @@ function emitProgram(program, options, direct) {
         return `let ${source(node.id)} = $${node.type === "StateDeclaration" ? "state" : "derived"}(${source(node.init)}\n);`;
       case "VariableDeclaration":
         if (!node.init) return `${node.kind} ${source(node.id)};`;
-        if (node.using) return `const ${source(node.id)} = __nrsDisposal.use(${source(node.init)}\n${node.using === "async" ? ", true" : ""});`;
+        if (node.using) return `const ${source(node.id)} = __nrsDisposaluse(__nrsDisposal, ${source(node.init)}\n${node.using === "async" ? ", true" : ""});`;
         return `${node.kind} ${source(node.id)} = (${source(node.init)}\n);`;
       case "StatementList":
         return node.body[0].type === "VariableDeclaration"
@@ -240,7 +235,7 @@ function emitProgram(program, options, direct) {
       case "BlockStatement": {
         const [open, close] = disposing(node.body, "__nrsDisposal");
         // A block written without braces has none in the source to step inside.
-        return `{${open}${node.bare ? body(node, node.start, node.end) : body(node, node.start + 1, node.end - 1)}${close}}`;
+        return `{${open}${node.bare ? body(node, node.start, node.end) : body(node, node.start + 1, node.end - 1)}${close}${finallyOf(node.body) ? FINALLY("__nrsDisposal").join(emit(finallyOf(node.body).body)) : ""}}`;
       }
       case "ForOfStatement":
         if (node.right.type === "RangeExpression" && !node.await) return `for (let __nrsAt = (${source(node.right.left)}\n), __nrsEnd = (${source(node.right.right)}\n); __nrsAt ${node.right.inclusive ? "<=" : "<"} __nrsEnd; __nrsAt++) { ${node.kind} ${source(node.id)} = __nrsAt; ${emit(node.body)} }`;
@@ -317,12 +312,19 @@ function emitProgram(program, options, direct) {
       : node.type === "RangeExpression" ? `__nrsrange((${source(node.left)}\n), (${source(node.right)}\n)${node.inclusive ? ", true" : ""})`
       : node.pipe ? `(${source(node.callee)}\n)(${source(node.arguments[0])}\n)`
       : emit(node);
-    edits.push({ start: node.start, end: node.end, text });
-    edits.sort((left, right) => left.start - right.start || right.end - left.end);
+    // After every edit that starts earlier, or starts here and reaches as far.
+    let low = 0;
+    let high = edits.length;
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      if (edits[middle].start < node.start || edits[middle].start === node.start && edits[middle].end >= node.end) low = middle + 1;
+      else high = middle;
+    }
+    edits.splice(low, 0, { start: node.start, end: node.end, text });
   }
   const decorated = analysis.classes.some(node => decoratorExpressions(node).length);
   const imports = externalImports(analysis.externals, name);
-  return { imports, code: [...(direct ? [] : imports), ...(analysis.disposes ? [disposer("__nrsDisposalr")] : []), ...(analysis.helpers.size ? [helperSource(analysis.helpers, "__nrs")] : []), ...(decorated ? [DECORATE] : []), ...(program.modules ?? []).map(emit), body(program, program.start, program.end)].join("\n"), signals, writable, props };
+  return { imports, code: [...(direct ? [] : imports), ...(analysis.disposes ? [disposer("__nrsDisposal", analysis.disposes === "async")] : []), ...(analysis.helpers.size ? [helperSource(analysis.helpers, "__nrs")] : []), ...(decorated ? [DECORATE] : []), ...(program.modules ?? []).map(emit), body(program, program.start, program.end)].join("\n"), signals, writable, props };
 }
 
 export function compileNiralScript(code, filename = "<anonymous>", options = {}) {

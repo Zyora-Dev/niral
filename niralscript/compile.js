@@ -3,7 +3,7 @@
 import { checkNiralScript } from "./check.js";
 import { decoratorExpressions } from "./analysis.js";
 import { sourceLocation } from "./errors.js";
-import { awaits } from "./expressions.js";
+import { awaits, patternBindings } from "./expressions.js";
 
 // Serialized into the module only when a decorator is present, so undecorated output is unchanged.
 const DECORATE = `const __decorate = (decorators, members, value, name) => {
@@ -27,35 +27,66 @@ return value;
 };
 `;
 
-// Emitted once when a program uses `using`: collects what a block must dispose and
-// disposes it in reverse, keeping the first error and noting any it suppressed.
-export const disposer = name => `const ${name} = () => {
-for (const key of ["dispose", "asyncDispose"]) if (!Symbol[key]) Object.defineProperty(Symbol, key, { value: Symbol.for("Symbol." + key) });
-const entries = [];
-let failed = false;
-let failure;
-const fail = error => { failure = failed ? Object.assign(new Error("An error was suppressed during disposal"), { name: "SuppressedError", error, suppressed: failure }) : error; failed = true; };
-return {
-defer(run) { entries.push([null, run]); },
-use(value, async) {
+// Emitted once when a program uses `using` or `defer`. A block keeps a list of what to
+// dispose, a value and its method after one another, and hands it over when it ends:
+// the last goes first, and the first error is kept with any it suppressed.
+export const disposer = (name, async) => `for (const key of ["dispose", "asyncDispose"]) if (!Symbol[key]) Object.defineProperty(Symbol, key, { value: Symbol.for("Symbol." + key) });
+const ${name}use = (list, value, async) => {
 if (value === null || value === undefined) return value;
 const dispose = async && value[Symbol.asyncDispose] || value[Symbol.dispose];
 if (typeof dispose !== "function") throw new TypeError("using needs a value with a [Symbol.dispose]() method");
-entries.push([value, dispose]);
+list.push(value, dispose);
 return value;
-},
-fail,
-end() { while (entries.length) { const [value, dispose] = entries.pop(); try { dispose.call(value); } catch (error) { fail(error); } } if (failed) throw failure; },
-async endAsync() { while (entries.length) { const [value, dispose] = entries.pop(); try { await dispose.call(value); } catch (error) { fail(error); } } if (failed) throw failure; },
 };
-};
-`;
+const ${name}suppressed = (failed, error) => ({ error: failed ? Object.assign(new Error("An error was suppressed during disposal"), { name: "SuppressedError", error, suppressed: failed.error }) : error });
+const ${name}end = (list, failed) => { while (list.length) { const dispose = list.pop(), value = list.pop(); try { dispose.call(value); } catch (error) { failed = ${name}suppressed(failed, error); } } if (failed) throw failed.error; };
+${async ? `const ${name}endAsync = async (list, failed) => { while (list.length) { const dispose = list.pop(), value = list.pop(); try { await dispose.call(value); } catch (error) { failed = ${name}suppressed(failed, error); } } if (failed) throw failed.error; };
+` : ""}`;
 
-// What wraps the statements of a block that uses `using`.
+// Every name mentioned in some syntax, whatever it refers to.
+function mentioned(node, names = new Set()) {
+  if (!node || typeof node !== "object") return names;
+  if (Array.isArray(node)) { for (const child of node) mentioned(child, names); return names; }
+  if (node.type === "Identifier") names.add(node.name);
+  for (const key in node) if (typeof node[key] === "object") mentioned(node[key], names);
+  return names;
+}
+const placed = new WeakMap();
+// The only defer of a block, when what it runs can go straight into a finally: the try
+// starts where the defer stands, so neither it nor what is before it may mention a name
+// that is declared after it.
+export function finallyOf(body) {
+  if (placed.has(body)) return placed.get(body);
+  const only = body.filter(node => node.using);
+  const at = body.indexOf(only[0]);
+  let found = only.length === 1 && only[0].type === "DeferStatement" ? only[0] : null;
+  if (found) {
+    const later = body.slice(at + 1).flatMap(node => node.id && !["ForOfStatement", "ForInStatement"].includes(node.type) ? patternBindings(node.id).map(({ id }) => id.name) : []);
+    if (later.length) { const names = mentioned(body.slice(0, at + 1)); if (later.some(name => names.has(name))) found = null; }
+  }
+  placed.set(body, found);
+  if (found) inFinally.add(found);
+  return found;
+}
+const inFinally = new WeakSet();
+export const FINALLY = name => [`} catch (__error) { ${name}failed = { error: __error }; } finally { try `, ` catch (__error) { ${name}failed = ${name}suppressed(${name}failed, __error); } if (${name}failed) throw ${name}failed.error; }`];
+
+const alone = new WeakSet();
+// What goes around the function a defer runs. The block it is in has been opened by then.
+export const deferring = (node, name) => inFinally.has(node) ? null : alone.has(node) ? [`${name} = `, ";"] : [`${name}.push(null, `, ");"];
+
+// What wraps the statements of a block that uses `using` or `defer`.
 export const disposing = (body, name) => {
   if (!body.some(node => node.using)) return ["", ""];
-  const end = body.some(node => node.using === "async") ? `await ${name}.endAsync()` : `${name}.end()`;
-  return [`const ${name} = ${name}r(); try {`, `} catch (__error) { ${name}.fail(__error); } finally { ${end}; }`];
+  if (finallyOf(body)) return ["", ""];
+  const only = body.filter(node => node.using);
+  if (only.length === 1 && only[0].type === "DeferStatement") {
+    // With a single defer there is no order to keep, so no list either.
+    alone.add(only[0]);
+    return [`let ${name}, ${name}failed; try {`, `} catch (__error) { ${name}failed = { error: __error }; } finally { if (${name}) try { ${only[0].using === "async" ? "await " : ""}${name}(); } catch (__error) { ${name}failed = ${name}suppressed(${name}failed, __error); } if (${name}failed) throw ${name}failed.error; }`];
+  }
+  const end = body.some(node => node.using === "async") ? `await ${name}endAsync` : `${name}end`;
+  return [`const ${name} = []; let ${name}failed; try {`, `} catch (__error) { ${name}failed = { error: __error }; } finally { ${end}(${name}, ${name}failed); }`];
 };
 
 // What a..b and value? stand on, given the prefix the output uses for its own names.
@@ -63,17 +94,18 @@ export const disposing = (body, name) => {
 // what succeeded in its first field.
 export const helperSource = (helpers, prefix) => [
   helpers.has("range") ? `const ${prefix}range = (from, to, inclusive) => { if (to - from === Infinity) throw new RangeError("A range needs an end"); const list = []; for (let value = from; inclusive ? value <= to : value < to; value++) list.push(value); return list; };\n` : "",
-  helpers.has("attempt") ? `const ${prefix}failed = value => value === null || value === undefined || value.kind === "Err" || value.kind === "None";\nconst ${prefix}given = value => value.kind === "Ok" || value.kind === "Some" ? value[Object.keys(value).find(key => key !== "kind")] : value;\n` : "",
+  helpers.has("attempt") ? `const ${prefix}failed = value => value === null || value === undefined || value.kind === "Err" || value.kind === "None";\nconst ${prefix}given = value => { if (value.kind === "Ok" || value.kind === "Some") for (const key in value) if (key !== "kind") return value[key]; return value; };\n` : "",
 ].join("");
 
 // The object an enum compiles to. It is frozen, so an enum cannot be reassigned at
 // runtime the way the type system assumes it cannot. A member that carries data is a
-// function making { kind, ...data }, and one without is such an object.
+// function making { kind, ...data }, and one without is such an object, shared and so
+// frozen. Made ones belong to whoever made them, and freezing each costs more than the rest.
 export const enumSource = node => `Object.freeze({${node.members.map(member => {
   const key = JSON.stringify(member.key.name);
   if (!node.data) return `${key}: ${JSON.stringify(member.value.value)}`;
-  const made = `Object.freeze({ kind: ${key}${member.fields.map((field, index) => `, ${JSON.stringify(field.name)}: __${index}`).join("")} })`;
-  return `${key}: ${member.fields.length ? `(${member.fields.map((_, index) => `__${index}`).join(", ")}) => ${made}` : made}`;
+  if (!member.fields.length) return `${key}: Object.freeze({ kind: ${key} })`;
+  return `${key}: (${member.fields.map((_, index) => `__${index}`).join(", ")}) => ({ kind: ${key}${member.fields.map((field, index) => `, ${JSON.stringify(field.name)}: __${index}`).join("")} })`;
 }).join(", ")}})`;
 
 const constantSource = value => value === undefined ? "void 0" : typeof value === "bigint" ? `${value}n` : JSON.stringify(value);
@@ -85,13 +117,15 @@ export function patternTest(pattern, analysis) {
     return `typeof __match === "number" && __match >= ${from} && __match ${pattern.value.inclusive ? "<=" : "<"} ${to}`;
   }
   const variant = analysis.variantOf(pattern.value);
-  return variant ? `__match?.kind === ${JSON.stringify(variant.key.name)}` : `__match === ${constantSource(analysis.constantOf(pattern.value).value)}`;
+  return variant ? `__kind === ${JSON.stringify(variant.key.name)}` : `__match === ${constantSource(analysis.constantOf(pattern.value).value)}`;
 }
 // The names a pattern gives, each with where in __match its value is.
 export function patternNames(pattern, analysis) {
   const fields = pattern.kind === "member" && analysis.variantOf(pattern.value)?.fields;
   return (pattern.names ?? []).flatMap((id, index) => id ? [[id, fields ? `__match[${JSON.stringify(fields[index].name)}]` : "__match"]] : []);
 }
+// Read once, for the arms that go by it.
+export const matchHead = (node, analysis) => node.arms.some(arm => arm.patterns.some(pattern => pattern.kind === "member" && analysis.variantOf(pattern.value))) ? " const __kind = __match?.kind;" : "";
 export const matchTest = (arm, analysis) => {
   const tests = arm.patterns.map(pattern => patternTest(pattern, analysis));
   return tests.includes(null) ? null : tests.map(test => tests.length > 1 ? `(${test})` : test).join(" || ");
@@ -209,13 +243,16 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
   let previousLine = 0;
   let previousOriginalColumn = 0;
   const mappings = [[]];
+  const indexOf = new Map(sources.map((input, index) => [input.filename, index]));
   function write(text, node) {
     if (node) {
-      const location = sourceLocation(program, node);
-      const sourceIndex = sources.findIndex(input => input.filename === location.filename);
+      const location = sources.length === 1 ? node : sourceLocation(program, node);
+      const sourceIndex = sources.length === 1 ? 0 : indexOf.get(location.filename);
       const offsets = lineOffsets[sourceIndex];
-      let low = 0;
-      let high = offsets.length;
+      // Most output follows the source, so the line is usually the last one or the next.
+      const near = sourceIndex === previousSource ? previousLine : 0;
+      let low = offsets[near] <= location.start ? near : 0;
+      let high = offsets[low + 2] > location.start ? low + 2 : offsets.length;
       while (low + 1 < high) {
         const middle = (low + high) >>> 1;
         if (offsets[middle] <= location.start) low = middle;
@@ -230,8 +267,8 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
       previousOriginalColumn = originalColumn;
     }
     code += text;
-    const lines = text.split("\n");
-    if (lines.length > 1) {
+    if (text.includes("\n")) {
+      const lines = text.split("\n");
       for (let index = 1; index < lines.length; index++) mappings.push([]);
       column = lines.at(-1).length;
       previousColumn = 0;
@@ -301,7 +338,7 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
       }
       case "VariableDeclaration":
         write(node.kind + " ", node); emit(node.id);
-        if (node.init) { write(node.using ? " = __disposal.use(" : " = "); emit(node.init); }
+        if (node.init) { write(node.using ? " = __disposaluse(__disposal, " : " = "); emit(node.init); }
         if (node.using) write(node.using === "async" ? ", true)" : ")");
         if (terminate) write(";"); break;
       case "StatementList":
@@ -355,14 +392,22 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
         write(")"); break;
       case "BlockStatement": {
         const [open, close] = disposing(node.body, "__disposal");
-        write("{\n" + open, node); joined(node.body, "\n"); write("\n" + close + "}"); break;
+        write("{\n" + open, node); joined(node.body, "\n"); write("\n" + close);
+        const last = finallyOf(node.body);
+        if (last) { const [before, after] = FINALLY("__disposal"); write(before); emit(last.body); write(after); }
+        write("}"); break;
       }
       case "PropagateExpression": write(`__given(${attempts.get(node)})`, node); break;
       case "RangeExpression": write("__range(", node); emit(node.left); write(", "); emit(node.right); write(node.inclusive ? ", true)" : ")"); break;
-      case "DeferStatement": write(`__disposal.defer(${node.using === "async" ? "async " : ""}() => `, node); emit(node.body); write(");"); break;
+      case "DeferStatement": {
+        if (!deferring(node, "__disposal")) { write("let __disposalfailed; try {", node); break; }
+        const [open, close] = deferring(node, "__disposal");
+        write(`${open}${node.using === "async" ? "async " : ""}() => `, node); emit(node.body); write(close); break;
+      }
       case "MatchExpression": {
         const async = awaits(node.arms);
         write(async ? "(await (async (__match) => {" : "((__match) => {", node);
+        write(matchHead(node, analysis));
         for (const arm of node.arms) {
           const test = matchTest(arm, analysis);
           write(test ? `\nif (${test}) {` : "\n{", arm);
@@ -505,7 +550,7 @@ export function compileNiralScript(source, filename = "entry.nrs", options = {})
   if (analysis.bindings.some(binding => binding.kind === "derive" && !cheap.has(analysis.declarations.get(binding)))) members.push("derived");
   const hasInputs = kinds.has("input");
   for (const line of externalImports(analysis.externals, identifier)) write(line + "\n");
-  if (analysis.disposes) write(disposer("__disposalr"));
+  if (analysis.disposes) write(disposer("__disposal", analysis.disposes === "async"));
   if (analysis.helpers.size) write(helperSource(analysis.helpers, "__"));
   if (members.length) write(`const __createRuntime = () => { let revision = 0; return {\n${members.map(name => RUNTIME[name].toString()).join(",\n")}\n}; };\n`);
   if (analysis.classes.some(node => decoratorExpressions(node).length)) write(DECORATE);

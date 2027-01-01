@@ -6,7 +6,7 @@ import { assert, checksFail, checksOk } from "./helpers.js";
 import { compileNiralScript } from "../compile.js";
 import { programs, RESULT, SHAPE } from "./match.programs.js";
 
-const names = ["undefined", "Error", "Promise", "Math", "Object", "Symbol", "Number", "String", "JSON"];
+const names = ["undefined", "console", "Error", "Promise", "Math", "Object", "Symbol", "Number", "String", "JSON"];
 const strict = { strictTypes: true, globals: names };
 const host = Object.fromEntries(names.map(name => [name, globalThis[name]]));
 const run = async (source, options = {}) => {
@@ -103,4 +103,49 @@ test("as and satisfies cast the whole of a sum or product", () => {
   checksOk("async function f(p: Promise<unknown>): Promise<string> { return await p as string }", strict);
   checksOk("function f(x: unknown) { const list = [1 as number, x as string]\n return x as string === \"a\" ? (x as string).length : 0 }", strict);
   checksFail(cents + "const a: Cents = (2 * 100 as Cents) + 1", { code: "NRS080" }, strict);
+});
+
+test("a derived value may use the methods of what its types say is a list, text, number, map or set", () => {
+  const ITEMS = "enum P { Load, Ready(items: number[], note: string) }\n";
+  const ROWS = "type Row = { id: number, tags: string[], name?: string }\n";
+  const each = check => (...sources) => { for (const strictTypes of [true, false]) check(sources.join(""), strictTypes); };
+  const accepts = each((source, strictTypes) => checksOk(source, { ...strict, strictTypes }));
+  const refuses = each((source, strictTypes) => checksFail(source, { code: /^NRS0(?:74|75|80)$/ }, { ...strict, strictTypes }));
+  accepts(`state xs: number[] = [1]\nfunction set(v: number[]) { xs = v }\nderive n = xs.map(x => x + 1).join()`); // typed state reassigned
+  accepts(`input xs: number[]\nderive n = xs.filter(x => x > 1).length`); // typed input
+  accepts(`input s: string\nderive n = s.trim().toUpperCase()`); // typed text input
+  accepts(ITEMS + `state p: P = P.Load\nderive v = match (p) { P.Load => "", P.Ready(items, note) => items.map(i => i * 2).join("+") + note.toUpperCase() }`); // enum field
+  accepts(ROWS + `state rows: Row[] = []\nderive v = rows.map(row => row.tags.join() + (row.name ?? "").trim()).join()`); // nested field
+  accepts(ROWS + `state rows: Row[] = []\nfunction all() { let s = ""\n for (const row of rows) { s += row.tags.join() }\n return s }\nderive v = all()`); // loop in helper
+  accepts(`function sum(xs: number[]) { return xs.reduce((a, b) => a + b, 0) }\nstate xs: number[] = [1]\nderive v = sum(xs)`); // param of helper
+  accepts(`input n: number\nderive v = n.toFixed(2)`); // toFixed typed
+  accepts(`state n = 1\nfunction up() { n += 1 }\nderive v = (n * 1.5).toFixed(2) + n.toFixed(1)`); // toFixed plain
+  accepts(`state m: Map<string, number> = make()\nfunction make(): Map<string, number> { return null as any }\nderive v = m.get("a") ?? 0`); // typed map
+  accepts(`input a: string\ninput b: string\nderive v = a.replace("x", b)`); // replace by typed text
+  accepts(`input xs: number[]\nfunction f() { return xs.map(x => x) }`); // read-only method outside derive
+  accepts(`type T = { f: string[] }\ninput t: T\nderive v = t.f.at(0)`); // property function type
+  accepts(`state c = true\nderive v = (c ? "a" : "b").toUpperCase()`); // cond
+  refuses(`state xs = [1]\nfunction set(v) { xs = v }\nderive n = xs.map(x => x + 1)`); // untyped reassigned
+  refuses(`input xs\nderive n = xs.map(x => x)`); // untyped input
+  refuses(`state rows = [[1]]\nfunction set(v) { rows = v }\nfunction all() { let s = ""\n for (const r of rows) { s += r.join() }\n return s }\nderive v = all()`); // untyped through loop
+  refuses(`input xs: number[]\nderive n = xs.push(1)`); // mutating method
+  refuses(`state xs: number[] = [1]\nderive n = xs.sort()`); // sort in place
+  refuses(`input xs: number[]\nfunction f() { xs.push(1) }`); // mutating method on input
+  refuses(`type M = { map(f: (x: number) => number): number }\ninput m: M\nderive v = m.map(x => x)`); // object with map
+  refuses(`state xs: number[] = [1]\nstate c = 0\nderive v = xs.map(x => { c = 1\n return x })`); // impure callback
+  refuses(`input xs: number[]\nderive v = xs.map(x => x + late)\nconst late = 1`); // late read in callback
+  refuses(`state xs: number[] = [1]\nstate c = 0\nfunction bad() { c = 1\n return [] }\nfunction go() { const y = xs as any\n y.map = bad }\nderive v = xs.map(x => x)`); // replaced method
+  refuses(`input xs: { a: number }[]\nfunction f() { const y = xs.filter(x => x.a)\n y[0].a = 2 }`); // mutation through result
+  refuses(`input xs: number[] | { map: () => number }\nderive v = xs.map(x => x)`); // union with object
+  refuses(`input xs: number[]\nderive v = xs.map(async x => x)`); // async callback
+  refuses(`input xs: any\nderive v = xs.map(x => x)`); // any
+  refuses(`input f: () => number\nderive v = f()`); // fn typed
+});
+
+test("a defer cannot read what may not have a value yet", () => {
+  checksFail("function f() { defer { console.log(after) }\n const after = 1 }", { code: "NRS074" }, strict);
+});
+
+test("a callback that runs at once cannot read what is declared later", () => {
+  checksFail("const values = [1]\nconst first = values.map(value => later)\nconst later = 1", { code: "NRS074" });
 });

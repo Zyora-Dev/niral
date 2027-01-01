@@ -449,9 +449,11 @@ Destructured bindings, iteration elements, callback parameters, callback returns
 reducer accumulators and spreads preserve tracked readonly origins. Spreads are
 shallow: copying an input does not grant permission to mutate its tracked nested
 values. The analysis can conservatively reject writes to the copy itself too.
-Unknown receiver kinds do not receive derived-method approval; `[...items]`
-establishes an array for collection operations on an input. The independent core
-has no implicit array-method policy; these approvals belong to the Niral adapter.
+The methods that change nothing (`map`, `filter`, `trim`, `toFixed`, `Map.get` and so on)
+may be used in a derived value, or on a read-only one, when what they are called on is
+certain to be a list, text, number, map or set. That is seen from how the value is made, or
+from the types written for it: `input items: number[]` is enough. A value with neither can
+be copied into a list with `[...items]`. This is the same in components and on its own.
 
 ### Implemented Async and Error Handling
 
@@ -605,8 +607,9 @@ enum Result<T, E> { Ok(value: T), Err(error: E) }
 const shape: Shape = Shape.Circle(2)
 ```
 
-A member with fields is a function that makes a frozen object, here
-`{ kind: "Circle", radius: 2 }`; one without is such an object. So values survive JSON,
+A member with fields is a function that makes an object, here
+`{ kind: "Circle", radius: 2 }`; one without is a single frozen object. The fields are
+read-only to the type checker. So values survive JSON,
 `contract<Shape>(data)` checks them, and `shape.kind === "Circle"` narrows them.
 `Shape.Circle` is also a type. Fields without a type are `unknown`. Members of such an enum take no `= value`,
 and a field cannot be called `kind`. `Result` is not built in; declare it once and import it.
@@ -963,7 +966,7 @@ generic inference and general collection-method checks remain bounded.
 Dynamic method selection and
 detached methods are not covered by the array checks. Inferred unannotated values
 can change dynamically; escaping aliases and unknown host calls remain outside
-static guarantees. Type annotations do not grant derived-method approval or
+static guarantees. Type annotations allow the read-only methods above but do not
 weaken readonly/effect/initialization checks. There is no runtime type coercion.
 
 ## Standalone Checking

@@ -39,7 +39,7 @@ export function merge(members) {
   if (flattened.length === 1) return flattened[0];
   // "Anything, or a number" is just anything.
   for (const top of ["any", "unknown"]) { const found = flattened.find(value => value.kind === top); if (found) return found; }
-  const unique = [...new Map(flattened.map(value => [SCALARS.has(value.kind) && Object.keys(value).length === 1 ? value.kind : identify(value), value])).values()];
+  const unique = [...new Map(flattened.map(value => [SCALARS.has(value.kind) && Object.keys(value).length === 1 ? value.kind : value.kind === "literal" && !value.tainted ? `${typeof value.value} ${value.value}` : identify(value), value])).values()];
   if (unique.some(value => value.kind === "never")) return merge(unique.filter(value => value.kind !== "never"));
   return unique.length === 1 ? unique[0] : unique.length ? { kind: "union", members: unique } : NEVER;
 }
@@ -143,6 +143,7 @@ export function createAlgebra(host) {
 
   function accepts(expected, actual, strict = false, pending = new Set()) {
     if (expected === actual) return true;
+    if (expected.kind === "literal" && actual.kind === "literal") return expected.value === actual.value;
     // a pair already under comparison is assumed to hold, which terminates recursive aliases
     const pair = `${idOf(expected)}<${idOf(actual)}`;
     if (pending.has(pair)) return true;
@@ -360,8 +361,10 @@ export function createAlgebra(host) {
       return { kind: "object", properties, ...(index ? { index, indexKey: left.indexKey ?? right.indexKey } : {}), ...(Object.keys(flags.optional).length ? { optional: flags.optional } : {}), ...(Object.keys(flags.readonly).length ? { readonly: flags.readonly } : {}) };
     }
     if (left.kind === "tuple" && right.kind === "tuple") for (let index = 0; index < Math.max(left.elements.length, right.elements.length); index++) {
-      const sides = [left, right].map(side => side.elements[index]?.optional ? null : at(side, index));
-      if (sides.every(Boolean) && clash(intersect(sides), sides)) return NEVER;
+      // What ...rest may hold is not a place of its own.
+      const sides = [left, right].map(side => side.elements.slice(0, index + 1).some(element => element.rest) ? null : at(side, index));
+      // Where either has to have it, both do.
+      if (sides.every(Boolean) && ![left, right].every(side => side.elements[index]?.optional) && clash(intersect(sides), sides)) return NEVER;
     }
     if ([left, right].some(value => ["parameter", "deferred"].includes(value.kind))) return identify(left) === identify(right) ? left : null;
     if (accepts(left, right, true)) return right;
