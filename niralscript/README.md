@@ -16,7 +16,7 @@ generated modules include only the reactive primitives they need.
 [npm Package](https://www.npmjs.com/package/niralscript) |
 [Issues](https://github.com/Zyora-Dev/niralscript/issues)
 
-> NiralScript is experimental. Version 0.1 is not a promise of language stability,
+> NiralScript is experimental. Version 0.2 is not a promise of language stability,
 > full JavaScript/TypeScript compatibility, or a universal performance advantage.
 
 ## Install
@@ -100,8 +100,9 @@ nrs compile <file.nrs> --out <file.mjs> [--root <directory>] [--global <name>] [
 | `--` | Treat the remaining arguments as entry paths. |
 
 Exit codes: **0** success, **1** source/file errors, **2** invalid arguments.
-The CLI rejects source paths outside the root and symlinked source paths. Imports
-must be explicit relative `.nrs` paths. Existing output files are **never
+The CLI rejects source paths outside the root and symlinked source paths. Relative
+imports need their file extension. Imports of JavaScript files and npm packages are
+kept as imports in the output. Existing output files are **never
 overwritten**; use a new name or deliberately remove your previous generated
 artifacts. There is no watch mode or `nrs build` command.
 
@@ -247,18 +248,14 @@ standalone npm compiler does not include its own language server.
 
 This repository is the standalone source of record. The Niral workspace keeps a
 vendored copy; compiler changes must be synchronized deliberately.
-The framework-hosted suite currently contains 87 language tests plus 272
-framework tests, verified on 11 November 2026. A real npm tarball installation
-also passed API, CLI, generated runtime, isolation, input-update, source-map and
-error-path checks. These are verification results, not a stability guarantee.
+The compiler's own tests are in `test/` of this repository. Among them are programs
+on which strict checking and the TypeScript compiler agree.
 
 ```sh
-node niralscript/cli.js --help
-node --test tests/niralscript.js
+npm test
 ```
 
-These source test commands are run from the **Niral framework repository**;
-the standalone checkout does not yet contain that framework-dependent suite.
+The Niral framework repository has further tests for components, servers and browsers.
 
 ## License
 

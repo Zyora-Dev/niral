@@ -1,11 +1,11 @@
 {
   "name": "niralscript",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "NiralScript — the zero-dependency reactive language compiler by ZyoraLabs.",
   "author": "ZyoraLabs",
   "license": "Apache-2.0",
   "repository": { "type": "git", "url": "git+https://github.com/Zyora-Dev/niralscript.git" },
-  "files": ["*.js", "test", "LICENSE", "README.md"],
+  "files": ["*.js", "LICENSE", "README.md"],
   "type": "module",
   "exports": {
     ".": "./parser.js",

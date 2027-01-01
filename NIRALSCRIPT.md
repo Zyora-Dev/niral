@@ -1,7 +1,7 @@
-# NiralScript v0.1 Design Draft
+# NiralScript v0.2 Design Draft
 
-Status: experimental language reference, updated 2026-11-06. The compiler is
-published as `niralscript@0.1.0`; this draft is not a stable language specification.
+Status: experimental language reference, updated 2027-01-01. The compiler is
+published on npm as `niralscript`; this draft is not a stable language specification.
 
 ## Identity
 
